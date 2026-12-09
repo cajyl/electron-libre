@@ -181,6 +181,9 @@ class SkipIn(BaseModel):
 class PairingOut(BaseModel):
     url: str = Field(..., description="Ce que contient le QR code : electronlibre://pair?s=<serveur>&c=<code>")
     svg: str = Field(..., description="Le QR code, prêt à afficher")
+    web_url: str = Field(..., description="Le même code pour un navigateur : <serveur>/#/relier?c=<code> (le code reste "
+                                          "dans le fragment, jamais envoyé au serveur ni aux relais)")
+    web_svg: str = Field(..., description="Le QR code du lien pour un navigateur")
     expires: str
 
 
@@ -198,6 +201,25 @@ class Device(BaseModel):
     name: str
     created_ts: str | None = None
     last_seen_ts: str | None = None
+    role: str = Field("device", description="« owner » : navigateur principal (relie et retire les autres) ; « device » : le reste")
+
+
+class WelcomeIn(BaseModel):
+    name: str | None = Field(None, max_length=60, description="« Safari sur Mac »...")
+
+
+class WelcomeOut(BaseModel):
+    open: bool = Field(..., description="Vrai : ce navigateur peut devenir le propriétaire du serveur")
+    reason: str | None = Field(None, description="Sinon : owner (déjà un propriétaire), late (délai passé), network (pas depuis le réseau de la maison ou le tailnet)")
+    seconds_left: int = 0
+    minutes: int = Field(..., description="Durée de l'accueil après le démarrage du serveur")
+
+
+WELCOME_REFUSED = {
+    "owner": "ce serveur a déjà un propriétaire : relie cet appareil depuis un appareil déjà relié (Plus, Appareils)",
+    "late": "l'accueil n'est proposé que {m} minutes après le démarrage du serveur : redémarre-le, puis recharge cette page",
+    "network": "l'accueil n'est proposé que depuis ton réseau (maison ou Tailscale), jamais depuis Internet",
+}
 
 
 class ReadingIn(BaseModel):
@@ -609,11 +631,13 @@ def router(svc, auth: Callable) -> APIRouter:
         return await _find("horn")
 
     def _owner(request: Request) -> None:
-        """Relier ou retirer un appareil : la clé principale du serveur seulement ; jamais une clé d'appareil (une clé
-        volée ne doit pas pouvoir se fabriquer une remplaçante), ni le mode « cette machine sans clé » (un tunnel vers
-        ce port le rendrait joignable d'ailleurs). Sans clé principale : `chargeplan pair` sur le serveur."""
-        if getattr(request.state, "principal", None) != "master":
-            raise HTTPException(403, "seule la clé principale du serveur peut relier ou retirer un appareil")
+        """Relier ou retirer un appareil : la clé principale du serveur ou le navigateur propriétaire (accueil d'un
+        serveur neuf) ; jamais une clé de téléphone ou de voiture (une clé volée ne doit pas pouvoir se fabriquer une
+        remplaçante), ni le mode « cette machine sans clé » (un tunnel vers ce port le rendrait joignable d'ailleurs).
+        Sans eux : `chargeplan pair` sur le serveur."""
+        st = request.state
+        if getattr(st, "principal", None) != "master" and not getattr(st, "owner", False):
+            raise HTTPException(403, "seul le navigateur principal (ou la clé principale) relie ou retire un appareil")
 
     @r.post("/pairing", response_model=PairingOut, summary="Un QR code pour relier un appareil (valable 10 min, usage unique)")
     async def post_pairing(request: Request):
@@ -621,8 +645,9 @@ def router(svc, auth: Callable) -> APIRouter:
         _owner(request)
         code, expires = devices.new_pairing(svc.con)
         server = (svc.cfg["api"].get("public_url") or "").split("?")[0].rstrip("/") or str(request.base_url).rstrip("/")
-        url = devices.pair_url(server, code)
-        return PairingOut(url=url, svg=devices.qr_svg(url), expires=expires.isoformat(timespec="seconds"))
+        url, web = devices.pair_url(server, code), devices.web_pair_url(server, code)
+        return PairingOut(url=url, svg=devices.qr_svg(url), web_url=web, web_svg=devices.qr_svg(web),
+                          expires=expires.isoformat(timespec="seconds"))
 
     @r.get("/devices", response_model=list[Device], summary="Les appareils reliés")
     async def get_devices():
@@ -633,6 +658,9 @@ def router(svc, auth: Callable) -> APIRouter:
     async def delete_device(did: int, request: Request):
         from . import devices
         _owner(request)
+        if getattr(request.state, "principal", None) != "master" and devices.is_last_owner(svc.con, did):
+            raise HTTPException(409, "c'est le seul navigateur principal : sans lui, plus rien ne relie d'appareil "
+                                     "(secours : `chargeplan unpair` sur le serveur)")
         if not devices.revoke(svc.con, did):
             raise HTTPException(404, "appareil inconnu ou déjà retiré")
         return [Device(**d) for d in devices.listing(svc.con)]

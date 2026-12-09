@@ -10,8 +10,12 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 - Les routes sans version (`/api/...`) servent l'appli web et peuvent bouger sans prévenir : une appli native ne
   s'en sert pas.
 - Toutes les routes exigent une clé, en-tête `Authorization: Bearer <clé>` : la clé de l'appareil (donnée par
-  `POST /api/v1/pairing/claim` contre le code du QR code, ou par `chargeplan device-key`), ou la clé principale du
-  serveur. Seule la clé principale relie ou retire des appareils. `?token=` dans l'adresse ne vaut que pour lire
+  `POST /api/v1/pairing/claim` contre le code du QR code ou du lien, ou par `chargeplan device-key`), ou la clé
+  principale du serveur. Seuls le navigateur principal et la clé principale relient ou retirent des appareils.
+- Accueil d'un serveur neuf (9/12/2026), sans clé : `GET /api/v1/welcome` (`open`, `reason` : `owner`, `late` ou
+  `network`, `seconds_left`, `minutes`) et `POST /api/v1/welcome` `{"name": "Safari sur Mac"}`, qui rend la clé du
+  navigateur principal (rôle `owner`), une seule fois. `POST /api/v1/pairing` rend aussi `web_url`
+  (`<serveur>/#/relier?c=<code>`) et `web_svg` pour relier un autre navigateur. `?token=` dans l'adresse ne vaut que pour lire
   (GET). Trop d'essais ratés : 429 pendant quelques minutes. Une même commande de la voiture (klaxon, feux, clim,
   limite) au plus toutes les 20 s (429 sinon). Corps de requête : 64 Ko au plus.
 - La description complète est servie par le serveur : `/openapi.json` (pour générer le code des applis) ; les pages

@@ -6,7 +6,7 @@ data_dir: /data            # base SQLite, jeton Renault, fichiers IRVE télécha
 timezone: Europe/Paris
 
 vehicle:
-  profile: profiles/renault_scenic_etech_87.yaml
+  profile: auto            # d'après le modèle (chez Renault) et la batterie (historique des charges) ; ou un fichier de profiles/
   provider: renault         # renault | manual (saisie du % à la main)
   # Puissance AC maximale de ta voiture (chargeur embarqué). Scénic : 7,4 kW de série avant juin 2025, 11 kW
   # ensuite, 22 kW en option. Attention : une charge à 22 kW dans l'historique peut venir d'une petite borne DC.
@@ -97,8 +97,10 @@ irve:
 api:
   host: 0.0.0.0
   port: 8080
-  token: null               # vide : une clé est créée au premier lancement (data/api_token), `chargeplan key` l'affiche
+  token: null               # vide : une clé de secours est créée (data/api_token), `chargeplan key` l'affiche
   public_url: null          # ex. https://<machine>.<tailnet>.ts.net (les boutons des notifs y renvoient, signés)
+  # welcome_minutes: 15     # accueil : le 1er navigateur devient propriétaire, dans ce délai après le démarrage
+                            #   (une seule fois, depuis ton réseau) ; 0 pour le couper
   # local_without_key: true # poste de développement seulement : pas de clé, l'API ne répond qu'à cette machine
   # local_names: [10.0.2.2] #   (et à l'émulateur Android, qui voit la machine sous ce nom)
   # docs: true              # pages /docs de l'API (chargées depuis un CDN)

@@ -1,6 +1,7 @@
 """Les appareils reliés au serveur, chacun avec sa clé (8/12/2026).
 
-Plus de clé à copier-coller : une page déjà connectée (ou `chargeplan pair` sur le serveur) demande un code
+Plus de clé à copier-coller. Le premier navigateur qui ouvre un serveur neuf en devient le propriétaire (accueil,
+9/12/2026, voir `security.is_private_request`). Une page de propriétaire (ou `chargeplan pair` sur le serveur) demande un code
 d'appairage à usage unique, valable 10 minutes, montré en QR code. L'iPhone le lit (appareil photo ou appli) et
 l'échange contre **sa** clé, rangée dans son trousseau et jamais affichée. Le serveur ne garde que l'empreinte
 (SHA-256) des clés et des codes ; un appareil se retire d'un geste (téléphone perdu, prêté, changé).
@@ -71,11 +72,11 @@ def add(con, name: str) -> str:
     return key
 
 
-def check(con, key: str) -> int | None:
-    """L'appareil de cette clé s'il est toujours relié (et note qu'on l'a vu, au plus une fois par minute)."""
+def lookup(con, key: str):
+    """L'appareil de cette clé (id, rôle) s'il est toujours relié, et note qu'on l'a vu (au plus une fois par minute)."""
     if not key or not key.startswith("el_") or len(key) > 100:
         return None
-    row = con.execute("SELECT id, last_seen_ts FROM device WHERE key_hash=? AND revoked_ts IS NULL",
+    row = con.execute("SELECT id, role, last_seen_ts FROM device WHERE key_hash=? AND revoked_ts IS NULL",
                       (_hash(key),)).fetchone()
     if not row:
         return None
@@ -83,12 +84,53 @@ def check(con, key: str) -> int | None:
     if not row["last_seen_ts"] or row["last_seen_ts"] < _iso(now - timedelta(minutes=1)):
         con.execute("UPDATE device SET last_seen_ts=? WHERE id=?", (_iso(now), row["id"]))
         con.commit()
-    return row["id"]
+    return row
+
+
+def check(con, key: str) -> int | None:
+    row = lookup(con, key)
+    return row["id"] if row else None
+
+
+def has_owner(con) -> bool:
+    return con.execute("SELECT 1 FROM device WHERE role='owner' AND revoked_ts IS NULL LIMIT 1").fetchone() is not None
+
+
+def welcome_used(con) -> bool:
+    """L'accueil a déjà servi (ou un propriétaire existe) : il ne se rouvre plus de lui-même, même si le propriétaire
+    est retiré ensuite ; seulement par `chargeplan welcome --reopen` sur le serveur."""
+    return has_owner(con) or con.execute("SELECT 1 FROM meta WHERE key='welcome_used'").fetchone() is not None
+
+
+def reopen_welcome(con) -> None:
+    con.execute("DELETE FROM meta WHERE key='welcome_used'")
+    con.commit()
+
+
+def claim_owner(con, name: str | None = None) -> str | None:
+    """Accueil d'un serveur neuf : le premier navigateur en devient le propriétaire (il relie et retire les autres
+    appareils, comme la clé principale). None si quelqu'un l'a fait entre-temps. Les conditions (délai, réseau) sont
+    vérifiées par l'API, voir `security.is_private_request`."""
+    if welcome_used(con):
+        return None
+    key = "el_" + secrets.token_urlsafe(32)
+    now = _iso(_now())
+    con.execute("INSERT INTO device(name, key_hash, created_ts, last_seen_ts, role) VALUES(?,?,?,?, 'owner')",
+                ((name or "Navigateur").strip()[:60] or "Navigateur", _hash(key), now, now))
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('welcome_used', ?)", (now,))
+    con.commit()
+    return key
 
 
 def listing(con) -> list[dict]:
     return [dict(r) for r in con.execute(
-        "SELECT id, name, created_ts, last_seen_ts FROM device WHERE revoked_ts IS NULL ORDER BY created_ts")]
+        "SELECT id, name, created_ts, last_seen_ts, COALESCE(role, 'device') AS role FROM device "
+        "WHERE revoked_ts IS NULL ORDER BY created_ts")]
+
+
+def is_last_owner(con, device_id: int) -> bool:
+    rows = con.execute("SELECT id FROM device WHERE role='owner' AND revoked_ts IS NULL").fetchall()
+    return [r["id"] for r in rows] == [device_id]
 
 
 def revoke(con, device_id: int) -> bool:
@@ -100,6 +142,12 @@ def revoke(con, device_id: int) -> bool:
 def pair_url(server: str, code: str) -> str:
     """Ce que contient le QR code : l'appli s'ouvre toute seule depuis l'appareil photo de l'iPhone."""
     return f"{SCHEME}://pair?s={quote(server.rstrip('/'), safe='')}&c={code}"
+
+
+def web_pair_url(server: str, code: str) -> str:
+    """Le même code pour relier un autre navigateur (un second ordinateur, le téléphone d'un proche, le navigateur de la
+    voiture) : l'appli web l'échange contre une clé d'appareil à l'ouverture du lien."""
+    return f"{server.rstrip('/')}/#/relier?c={code}"
 
 
 def qr_svg(text: str) -> str:

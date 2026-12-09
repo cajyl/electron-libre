@@ -142,6 +142,7 @@ MIGRATIONS = {
     "departure": {"temp_c": "REAL"},
     "charge_history": {"id_station": "TEXT", "station_source": "TEXT", "paid_eur": "REAL", "note": "TEXT"},
     "checkin": {"id_pdc": "TEXT"},
+    "device": {"role": "TEXT"},   # 'owner' : le navigateur principal (accueil d'un serveur neuf, 9/12/2026)
 }
 
 

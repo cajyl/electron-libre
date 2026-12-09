@@ -1,10 +1,14 @@
 """Profils véhicule : capacité, puissances AC/DC, courbe de charge, modèle de conso.
 
-Rien ici n'est propre au Scénic : chaque voiture est décrite par un fichier YAML.
+Rien ici n'est propre au Scénic : chaque voiture est décrite par un fichier YAML (`profiles/`). Avec
+`vehicle.profile: auto`, le profil se choisit seul (9/12/2026) : le modèle d'après son code chez Renault (champ
+`models` du profil), la batterie d'après l'historique des charges (kWh reçus et % gagnés), à défaut le profil
+`default: true` du modèle ; une voiture inconnue prend le profil générique, à la capacité mesurée.
 """
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +49,8 @@ class VehicleProfile:
     # Bornes DC lentes (24 kW de rue) : courbe mesurée, la courbe haute puissance ne s'y applique pas.
     dc_curve_slow: list[tuple[float, float]] | None = None
     dc_slow_max_charger_kw: float = 0.0
+    # comment ce profil a été choisi (profil auto) : code du modèle, capacité mesurée, profil trouvé ou générique
+    chosen: dict = field(default_factory=dict)
 
     # ---- puissance ------------------------------------------------------
     def ac_power_kw(self, charger_kw: float) -> float:
@@ -138,3 +144,41 @@ def load_profile(path: str | Path, overrides: dict | None = None) -> VehicleProf
         dc_slow_max_charger_kw=float(data.get("dc_slow_max_charger_kw", 0) or 0),
     )
     return prof
+
+
+# --------------------------------------------------------------------------- profil choisi tout seul (9/12/2026)
+
+GENERIC_ID = "generique"
+MIN_SOC_GAIN = 15      # une charge de moins de 15 points de % mesure mal la capacité
+MIN_CHARGES = 3
+
+
+def catalog(directory: Path) -> list[dict]:
+    """Les profils connus : id, nom, fichier, codes de modèle Renault, capacité utile, profil par défaut du modèle."""
+    out = []
+    for f in sorted(Path(directory).glob("*.yaml")):
+        d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        if "id" in d and "usable_kwh" in d:
+            out.append({"id": d["id"], "name": d["name"], "path": f, "usable_kwh": float(d["usable_kwh"]),
+                        "models": [str(m).upper() for m in d.get("models") or []], "default": bool(d.get("default"))})
+    return out
+
+
+def capacity_from_charges(rows) -> float | None:
+    """Capacité utile déduite de l'historique : kWh reçus / % gagnés, médiane des charges d'au moins 15 points.
+    Sur le Scénic 87 kWh : 84 kWh (33 charges, 9/12/2026), assez pour séparer 40 de 52 ou 60 de 87 kWh."""
+    vals = sorted(k / ((e - s) / 100) for s, e, k in rows
+                  if k and s is not None and e is not None and e - s >= MIN_SOC_GAIN)
+    return round(statistics.median(vals), 1) if len(vals) >= MIN_CHARGES else None
+
+
+def choose(cat: list[dict], model_code: str | None, capacity_kwh: float | None = None) -> dict | None:
+    """Le profil du modèle ; s'il en a plusieurs (batteries), celui dont la capacité est la plus proche de la mesure,
+    sinon celui marqué `default`. None : modèle inconnu (profil générique)."""
+    code = (model_code or "").upper()
+    cands = [p for p in cat if code and code in p["models"]]
+    if not cands:
+        return None
+    if capacity_kwh:
+        return min(cands, key=lambda p: abs(p["usable_kwh"] - capacity_kwh))
+    return next((p for p in cands if p["default"]), cands[0])

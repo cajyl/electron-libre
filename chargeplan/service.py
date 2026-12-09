@@ -32,7 +32,7 @@ class Service:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.con = db.connect(cfg.db_path)
-        self.profile = cfg.profile()
+        self.profile = self.resolve_profile()
         self.rules = self.load_rules()
         self.tz = ZoneInfo(cfg["timezone"])
         s = cfg["services"]
@@ -104,6 +104,29 @@ class Service:
         return monthly.maybe_send(self)
 
     # ---- voiture ------------------------------------------------------------
+    def resolve_profile(self):
+        """Le profil de la voiture : celui de la config, ou (profil auto) celui du modèle et de la batterie mesurée."""
+        from . import profiles
+        v = self.cfg["vehicle"]
+        over = {"ac_effective_kw": v.get("ac_effective_kw")}
+        if not self.cfg.auto_profile:
+            return self.cfg.profile()
+        prov = self.provider()
+        code = prov.model_code() if hasattr(prov, "model_code") else None
+        cap = profiles.capacity_from_charges(self.con.execute(
+            "SELECT soc_start, soc_end, kwh FROM charge_history").fetchall())
+        cat = profiles.catalog(self.cfg.profiles_dir)
+        pick = profiles.choose(cat, code, cap)
+        if not pick:
+            pick = next(p for p in cat if p["id"] == profiles.GENERIC_ID)
+            if cap:
+                over["usable_kwh"] = cap
+        prof = profiles.load_profile(pick["path"], over)
+        prof.chosen = {"auto": True, "model_code": code, "capacity_kwh": cap, "generic": pick["id"] == profiles.GENERIC_ID}
+        if getattr(self, "profile", None) is None or self.profile.id != prof.id:
+            log.info("profil de la voiture : %s (modèle %s, batterie mesurée %s kWh)", prof.name, code or "?", cap or "?")
+        return prof
+
     def provider(self):
         v = self.cfg["vehicle"]
         if v["provider"] == "renault":
@@ -118,6 +141,8 @@ class Service:
             self._vehicle_failure(e)
             raise
         db.set_meta(self.con, "vehicle:failures", "0")
+        if self.cfg.auto_profile and self.profile.chosen.get("model_code") is None:
+            self.profile = self.resolve_profile()   # connexion faite depuis : le modèle est connu
         if st and st.lat is None and self.cfg["vehicle"]["provider"] != "manual":
             # position manquée cette fois : on garde la dernière connue, avec son heure (la voiture garée ne bouge pas)
             r = self.con.execute("SELECT lat, lon, gps_ts, ts FROM vehicle_state WHERE lat IS NOT NULL "
@@ -281,7 +306,9 @@ class Service:
         nxt = self.con.execute("SELECT * FROM scheduled_action WHERE kind='hvac_start' AND status='pending' "
                                "ORDER BY due_ts LIMIT 1").fetchone()
         return {
-            "car": car, "profile": {"name": self.profile.name, "usable_kwh": self.profile.usable_kwh},
+            "car": car, "profile": {"name": self.profile.name, "usable_kwh": self.profile.usable_kwh,
+                        "auto": bool(self.profile.chosen.get("auto")), "generic": bool(self.profile.chosen.get("generic")),
+                        "measured_kwh": self.profile.chosen.get("capacity_kwh")},
             "limit": int(lim) if lim else None, "session": sess,
             "month": {**month, "charges": ch["n"], "kwh_charged": round(ch["k"], 1)},
             "comfort": {"next": json.loads(nxt["payload"]) | {"due": nxt["due_ts"]} if nxt else None,
@@ -456,6 +483,8 @@ class Service:
                  c.get("chargeEndStatus")))
             n += 1
         self.con.commit()
+        if self.cfg.auto_profile:   # la batterie se mesure sur l'historique : le profil peut s'affiner
+            self.profile = self.resolve_profile()
         return n
 
     def charge_history(self, days: int = 180) -> list[dict]:

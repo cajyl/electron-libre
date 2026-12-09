@@ -10,6 +10,7 @@ Pour d'autres marques, il suffit d'ajouter une classe avec `async fetch() -> Veh
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -78,17 +79,48 @@ def _write_secret(path: Path, data: dict) -> None:
 # --------------------------------------------------------------------------
 
 
+@functools.lru_cache(maxsize=256)
+def _endpoint_status(code: str, endpoint: str) -> str:
+    """La table de renault-api, sans réseau (gardée en mémoire : elle ne change qu'avec la bibliothèque)."""
+    import warnings
+
+    from renault_api.kamereon.models import get_model_endpoints
+    with warnings.catch_warnings():   # « modèle non documenté » : la bibliothèque prend les appels par défaut
+        warnings.simplefilter("ignore")
+        table = get_model_endpoints(code)
+        if endpoint not in table:
+            return "non documenté"
+        return "ok" if table[endpoint] is not None else "refusé"
+
+
 class RenaultProvider:
-    # Scénic / Mégane E-Tech : la limite de charge (soc-levels) se règle à distance,
-    # mais l'arrêt d'une charge en cours n'est pas autorisé par l'API (charge-stop interdit).
-    supports_limit = True
-    supports_hvac = True
-    supports_horn = True  # klaxon et feux : annoncés pour le Scénic par la table de renault-api (8/12/2026), pas encore essayés
+    """Toutes les électriques Renault et Dacia que connaît renault-api. Ce que la voiture accepte (limite de charge,
+    clim, klaxon et feux) se lit dans la table de la bibliothèque, d'après le code du modèle gardé à la connexion :
+    la Zoe phase 1 ne règle pas sa limite ni ne donne sa position, la Twingo ne coupe pas sa clim... (9/12/2026).
+    L'arrêt d'une charge en cours n'est autorisé pour aucun modèle récent (charge-stop refusé) : d'où la limite."""
 
     def __init__(self, cred_path: Path, locale: str = "fr_FR", vin: str | None = None):
         self.cred_path = Path(cred_path)
         self.locale = locale
         self.vin = vin
+
+    def model_code(self) -> str | None:
+        try:
+            return self._load().get("model_code")
+        except (RuntimeError, OSError, ValueError):
+            return None
+
+    @property
+    def supports_limit(self) -> bool:
+        return self.endpoint_status("soc-levels") == "ok"
+
+    @property
+    def supports_hvac(self) -> bool:
+        return self.endpoint_status("actions/hvac-start") == "ok"
+
+    @property
+    def supports_horn(self) -> bool:   # klaxon et feux (« Retrouver »)
+        return self.endpoint_status("actions/horn-start") == "ok"
 
     def _load(self) -> dict:
         if not self.cred_path.exists():
@@ -256,14 +288,10 @@ class RenaultProvider:
         Lu dans la table de renault-api, sans réseau. « non documenté » : la bibliothèque tenterait
         l'appel générique, qui peut marcher ou non (le Scénic et `actions/hvac-stop`, le 6/12/2026).
         """
-        from renault_api.kamereon.models import get_model_endpoints
-        code = self._load().get("model_code")
+        code = self.model_code()
         if not code:
             return "non documenté"
-        table = get_model_endpoints(code)
-        if endpoint not in table:
-            return "non documenté"
-        return "ok" if table[endpoint] is not None else "refusé"
+        return _endpoint_status(code, endpoint)
 
     async def get_limit(self) -> int | None:
         import aiohttp

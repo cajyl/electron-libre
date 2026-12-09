@@ -17,26 +17,57 @@ try { if (TOKEN) localStorage.setItem('cp_token', TOKEN); else TOKEN = localStor
 if (qs.get('token')) history.replaceState(null, '', location.pathname + location.hash);  // la clé ne reste pas dans l'adresse
 const H = TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {};
 
-// Clé absente ou refusée : on la demande une fois sur cet appareil. Sur iPhone, l'appli posée sur l'écran d'accueil
-// a son propre stockage, séparé de Safari : elle ne connaît pas la clé ouverte dans Safari (vu le 7/12/2026).
+// Pas encore de clé sur ce navigateur. Un serveur neuf propose d'en devenir le propriétaire (accueil, 9/12/2026) :
+// rien à recopier. Sinon, la clé principale reste possible (secours). Sur iPhone, l'appli posée sur l'écran d'accueil a
+// son propre stockage, séparé de Safari : elle ne connaît pas la clé ouverte dans Safari (vu le 7/12/2026).
 let keyAsked = false;
-function askKey() {
+function deviceName() {
+  const u = navigator.userAgent;
+  const b = /Edg\//.test(u) ? 'Edge' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\//.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'Navigateur';
+  const o = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Mac OS X/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : '';
+  return o ? `${b} sur ${o}` : b;
+}
+const keep = k => { try { localStorage.setItem('cp_token', k); } catch (e) { /* navigation privée */ } };
+const WHY = {
+  owner: 'Ce serveur a déjà un propriétaire. Pour relier ce navigateur, ouvre l\'appli sur un appareil déjà relié : Plus, Appareils, « Relier un navigateur ».',
+  late: m => `L'accueil n'est proposé que ${m} minutes après le démarrage du serveur. Redémarre-le, puis recharge cette page.`,
+  network: 'L\'accueil n\'est proposé que depuis ton réseau, à la maison ou par Tailscale, jamais depuis Internet.',
+};
+async function askKey() {
   if (keyAsked) return;
   keyAsked = true;
   const v = document.getElementById('view');
-  v.innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">${TOKEN ? 'Cette clé est refusée par le serveur.' : 'Une seule fois sur cet appareil.'}</p></div></div>
-    <div class="brief"><h2>Clé d'accès</h2><p>Colle la clé de ton serveur. Elle reste sur cet appareil.</p>
-    <input class="field" id="keyIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Clé" style="margin-top:14px">
-    <button class="btn go wide" id="keyOk" style="margin-top:12px">Enregistrer</button></div>`;
+  const w = await fetch('/api/v1/welcome').then(r => r.json()).catch(() => null);
+  if (w && w.open) {   // même avec une vieille clé refusée : l'accueil la remplace
+    v.innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">Ton serveur est prêt.</p></div></div>
+      <div class="brief"><h2>Fais-en le tien</h2><p>Ce navigateur devient la télécommande principale du serveur. C'est
+      depuis lui que tu relieras ton iPhone, par un QR code. Aucune clé à recopier.</p>
+      <button class="btn go wide" id="mine" style="margin-top:16px">C'est mon serveur</button>
+      <p class="note" style="margin-top:12px">Proposé une seule fois, pendant ${w.minutes} minutes après le démarrage, depuis ton réseau.</p></div>`;
+    document.getElementById('mine').onclick = async e => {
+      e.target.disabled = true;
+      const r = await fetch('/api/v1/welcome', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: deviceName() }) });
+      const j = await r.json().catch(() => null);
+      if (r.ok && j && j.key) { keep(j.key); location.hash = '#/plus/appareils'; location.reload(); return; }
+      keyAsked = false; TOKEN = null; askKey();
+    };
+    return;
+  }
+  const why = !w ? '' : w.reason === 'late' ? WHY.late(w.minutes) : (WHY[w.reason] || '');
+  v.innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">${TOKEN ? 'Cette clé est refusée par le serveur.' : 'Ce navigateur n\'est pas encore relié.'}</p></div></div>
+    <div class="brief"><h2>Relier ce navigateur</h2><p>${esc(why)}</p>
+    <details style="margin-top:14px"><summary class="note">J'ai la clé principale du serveur</summary>
+    <p class="note">Elle s'affiche sur le serveur avec <code>chargeplan key</code>. Elle reste sur cet appareil.</p>
+    <input class="field" id="keyIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Clé principale" style="margin-top:10px">
+    <button class="btn go wide" id="keyOk" style="margin-top:12px">Enregistrer</button></details></div>`;
   const save = () => {
     const k = document.getElementById('keyIn').value.trim();
     if (!k) return;
-    try { localStorage.setItem('cp_token', k); } catch (e) { /* navigation privée */ }
+    keep(k);
     location.replace(location.pathname + '?token=' + encodeURIComponent(k) + location.hash);
   };
   document.getElementById('keyOk').onclick = save;
   document.getElementById('keyIn').onkeydown = e => { if (e.key === 'Enter') save(); };
-  document.getElementById('keyIn').focus();
 }
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -634,37 +665,47 @@ async function morePage(page) {
 
 // ---- les appareils reliés : un QR code à usage unique remplace la clé à coller (8/12/2026)
 async function devicesPage() {
-  view.innerHTML = subTop('Appareils', 'Chaque iPhone a sa propre clé, donnée une seule fois par un QR code, jamais tapée.')
+  view.innerHTML = subTop('Appareils', 'Chaque appareil a sa propre clé, donnée une seule fois par un QR code ou un lien, jamais tapée.')
     + '<div id="pg"><div class="list" style="margin-top:22px">' + skel(2) + '</div></div>';
   let timer = null;
   const box = document.getElementById('pg');
   const draw = devs => {
     if (!document.getElementById('pg')) return;
+    const owners = devs.filter(d => d.role === 'owner').length;
     const rows = devs.map(d => `<div class="row">${tile('phone')}<div class="main"><div class="t">${esc(d.name)}</div>
-      <div class="s">Relié ${when(d.created_ts)}${d.last_seen_ts ? `, vu ${when(d.last_seen_ts)}` : ''}</div></div>
-      <button class="btn small" data-rm="${d.id}">Retirer</button></div>`).join('');
+      <div class="s">${d.role === 'owner' ? 'Navigateur principal, relié ' : 'Relié '}${when(d.created_ts)}${d.last_seen_ts ? `, vu ${when(d.last_seen_ts)}` : ''}</div></div>
+      ${d.role === 'owner' && owners < 2 ? '' : `<button class="btn small" data-rm="${d.id}">Retirer</button>`}</div>`).join('');
     box.innerHTML = `<div class="list" style="margin-top:22px">${rows || '<p class="empty">Aucun appareil relié pour l\'instant.</p>'}</div>
       <div id="qr"></div>
-      <button class="btn go wide" id="addDev" style="margin-top:18px">Relier un iPhone</button>
+      <div id="adds"><button class="btn go wide" id="addDev" style="margin-top:18px">Relier un iPhone</button>
+      <button class="btn wide" id="addWeb" style="margin-top:10px">Relier un navigateur</button></div>
       <p class="note">Retirer un appareil coupe sa clé tout de suite : téléphone perdu, prêté ou changé.</p>`;
     box.querySelectorAll('[data-rm]').forEach(b => b.onclick = run(async () => {
       if (!confirm('Retirer cet appareil ? Sa clé ne marchera plus.')) return;
       draw(await api(`/api/v1/devices/${b.dataset.rm}`, { method: 'DELETE' }));
     }, 'Appareil retiré'));
-    box.querySelector('#addDev').onclick = run(async () => {
+    const show = web => run(async () => {
       const p = await api('/api/v1/pairing', { method: 'POST' });
       const before = devs.length, until = new Date(p.expires);
       const q = box.querySelector('#qr');
-      q.innerHTML = `<div class="pair"><div class="pair-qr">${p.svg}</div>
-        <p><b>Ouvre l'appareil photo de ton iPhone et vise ce code</b>, puis touche « Ouvrir dans Électron ».
-        Ou, dans l'appli : Plus, Serveur, « Scanner le QR code ».</p>
-        <p class="note" id="pairLeft"></p></div>`;
-      box.querySelector('#addDev').hidden = true;
+      q.innerHTML = web
+        ? `<div class="pair"><div class="pair-qr">${p.web_svg}</div>
+          <p><b>Ouvre ce lien dans l'autre navigateur</b> : vise le code avec l'appareil photo d'un téléphone, ou
+          copie le lien et envoie-le-toi. Ce navigateur aura sa propre clé, retirable ici.</p>
+          <button class="btn wide" id="copyLink" style="margin-top:10px">Copier le lien</button>
+          <p class="note" id="pairLeft"></p></div>`
+        : `<div class="pair"><div class="pair-qr">${p.svg}</div>
+          <p><b>Ouvre l'appareil photo de ton iPhone et vise ce code</b>, puis touche « Ouvrir dans Électron libre ».
+          Ou, dans l'appli : Plus, Serveur, « Scanner le QR code ».</p>
+          ${/iPhone|iPad/.test(navigator.userAgent) ? `<a class="btn wide" href="${esc(p.url)}" style="margin-top:10px">Cet iPhone : ouvrir dans l'appli</a>` : ''}
+          <p class="note" id="pairLeft"></p></div>`;
+      q.querySelector('#copyLink')?.addEventListener('click', run(async () => { await navigator.clipboard.writeText(p.web_url); }, 'Lien copié, valable une seule fois'));
+      box.querySelector('#adds').hidden = true;
       clearInterval(timer);
       timer = setInterval(async () => {
         if (!document.getElementById('pairLeft')) return clearInterval(timer);
         const left = Math.max(0, Math.round((until - Date.now()) / 1000));
-        document.getElementById('pairLeft').textContent = left ? `Valable encore ${Math.floor(left / 60)} min ${String(left % 60).padStart(2, '0')} s, une seule fois.` : 'Code périmé : relance « Relier un iPhone ».';
+        document.getElementById('pairLeft').textContent = left ? `Valable encore ${Math.floor(left / 60)} min ${String(left % 60).padStart(2, '0')} s, une seule fois.` : 'Code périmé : recommence.';
         if (!left) { clearInterval(timer); return; }
         if (left % 3 === 0) {  // un nouvel appareil s'est relié : on l'annonce
           const now = await api('/api/v1/devices').catch(() => null);
@@ -672,6 +713,8 @@ async function devicesPage() {
         }
       }, 1000);
     });
+    box.querySelector('#addDev').onclick = show(false);
+    box.querySelector('#addWeb').onclick = show(true);
   };
   const devs = await api('/api/v1/devices').catch(e => ({ error: e.message }));
   if (devs.error) { box.innerHTML = `<p class="empty">${esc(devs.error)}</p>`; return; }
@@ -1608,4 +1651,17 @@ async function viewBilan() {
   document.getElementById('allCh')?.addEventListener('click', () => { document.getElementById('monthCharges').innerHTML = inMonth.map(chargeRow).join(''); wire(); });
 }
 
-route();
+// un lien « Relier un navigateur » (#/relier?c=...) : la clé de ce navigateur, puis l'appli (9/12/2026)
+(async () => {
+  const m = location.hash.match(/^#\/relier\?c=([\w-]{10,100})$/);
+  if (!m) return route();
+  history.replaceState(null, '', location.pathname);  // le code ne reste pas dans l'adresse
+  const r = await fetch('/api/v1/pairing/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: m[1], name: deviceName() }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => null) : null;
+  if (r && r.ok && j && j.key) { keep(j.key); location.reload(); return; }
+  keyAsked = true;
+  document.getElementById('view').innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">Lien refusé.</p></div></div>
+    <div class="brief"><h2>Ce lien ne marche plus</h2><p>Il est périmé (10 minutes) ou a déjà servi. Demandes-en un nouveau sur un
+    appareil déjà relié : Plus, Appareils, « Relier un navigateur ».</p></div>`;
+})();

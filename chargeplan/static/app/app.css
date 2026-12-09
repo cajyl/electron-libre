@@ -223,6 +223,13 @@ main.full { max-width: none; padding: 0; }
 .brief p { position: relative; margin: 6px 0 0; color: var(--text-2); font-size: 15px; line-height: 1.34; letter-spacing: -.016em; text-wrap: pretty; }
 .brief .extra { display: flex; gap: 8px; align-items: flex-start; color: var(--text-2); font-size: 15px; line-height: 1.34; letter-spacing: -.016em; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hair); }
 .brief .extra svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--text-2); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+/* « J'ai la clé principale » : le secours, replié sous l'accueil (9/12/2026) */
+.brief details { position: relative; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); }
+.brief summary { cursor: pointer; list-style: none; color: var(--text-2); font-size: 15px; letter-spacing: -.016em; }
+.brief summary::-webkit-details-marker { display: none; }
+.brief summary::after { content: '›'; display: inline-block; margin-left: 6px; color: var(--text-3); transition: transform .2s; }
+.brief details[open] summary::after { transform: rotate(90deg); }
+.brief code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 .brief.skel h2, .brief.skel p { color: transparent; border-radius: 8px; background: var(--plate-3); }
 .brief.skel h2 { width: 70%; } .brief.skel p { width: 90%; }
 

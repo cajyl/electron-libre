@@ -68,14 +68,16 @@ cp config.example.yaml config.yaml        # ta maison, la puissance AC de ta voi
 docker compose up -d
 docker compose exec chargeplan chargeplan renault-login   # code par e-mail ; ton mot de passe n'est jamais gardé
 docker compose exec chargeplan chargeplan import          # la base nationale des bornes
-docker compose exec chargeplan chargeplan key             # la clé principale de ton serveur, à coller une fois dans l'appli web
 tailscale serve --bg 8080                                 # https://<machine>.<tailnet>.ts.net, pour tes appareils seulement
 ```
 
 <img src="docs/public/accueil.png" width="240" align="right" alt="Premier lancement de l'appli iPhone : scanner le QR code du serveur, ou essayer avec des données d'exemple">
 
-Ouvre cette adresse, colle la clé, puis **Plus › Appareils › Relier un iPhone**, et vise le QR code avec l'appareil
-photo de l'iPhone : le téléphone reçoit sa propre clé, tu ne la tapes jamais. Pas encore de serveur ? L'appli iPhone a
+Ouvre cette adresse dans les 15 minutes qui suivent le démarrage du serveur : il te propose d'en faire le tien
+(**C'est mon serveur**), sans clé à recopier, comme au premier lancement de Home Assistant. Puis **Plus › Appareils ›
+Relier un iPhone**, et vise le QR code avec l'appareil photo de l'iPhone : le téléphone reçoit sa propre clé, tu ne la
+tapes jamais. Un autre navigateur (un second ordinateur, le téléphone d'un proche) se relie par un lien à usage
+unique : **Relier un navigateur**. Passé les 15 minutes ? Redémarre le conteneur. Pas encore de serveur ? L'appli iPhone a
 un mode démo avec des données d'exemple. Les notifications passent par
 [ntfy](https://ntfy.sh) (auto-hébergeable).
 
@@ -84,8 +86,13 @@ un mode démo avec des données d'exemple. Les notifications passent par
 - **Fermé par défaut.** Le serveur crée une clé longue et aléatoire au premier lancement, et toutes les routes
   exigent une clé. Le conteneur n'écoute que la machine elle-même : on le joint par Tailscale (ou WireGuard, ou un
   proxy HTTPS). L'ouvrir au réseau de la maison tient en une ligne de `docker-compose.yml`, à toi de voir.
-- **Chaque appareil a sa clé**, donnée une seule fois par un QR code à usage unique (10 minutes), rangée dans le
-  trousseau de l'iPhone, retirée d'un geste. Une clé d'appareil ne peut ni relier ni retirer d'autres appareils. Le
+- **Premier lancement sans clé à recopier** : le premier navigateur qui ouvre un serveur neuf en devient le
+  propriétaire, seulement dans les 15 minutes après le démarrage, une seule fois, et depuis un réseau privé (maison ou
+  Tailscale ; ce qu'un tunnel ou Tailscale Funnel relaie depuis Internet est refusé). Fais-le avant d'exposer quoi
+  que ce soit.
+- **Chaque appareil a sa clé**, donnée une seule fois par un QR code ou un lien à usage unique (10 minutes), rangée
+  dans le trousseau de l'iPhone, retirée d'un geste. Seul le navigateur principal (ou la clé principale du serveur)
+  relie ou retire des appareils. Le
   serveur n'en garde que l'empreinte. L'appli iPhone refuse d'envoyer une clé en clair, sauf vers une adresse
   Tailscale.
 - **Les boutons des notifications** portent une signature pour ce seul geste, valable 36 heures et une seule fois ;
@@ -98,8 +105,12 @@ un mode démo avec des données d'exemple. Les notifications passent par
 
 ## Limites, en toute franchise
 
-- **Renault seulement pour l'instant**, par [renault-api](https://github.com/hacf-fr/renault-api), une bibliothèque
-  non officielle. Renault a modifié son API privée plusieurs fois en 2026 : elle peut casser du jour au lendemain, et
+- **Renault et Dacia seulement pour l'instant**, par [renault-api](https://github.com/hacf-fr/renault-api), une
+  bibliothèque non officielle. Profils pour la Zoe, la Twingo, la Mégane, le Scénic, les R5 et R4 et la Spring, chaque
+  valeur sourcée dans [docs/PROFILS-SOURCES.md](docs/PROFILS-SOURCES.md), choisis tout seuls d'après le modèle de la
+  voiture et la batterie mesurée sur son historique de charges ; les boutons suivent ce que Renault accepte pour chaque
+  modèle. Seul le Scénic E-Tech 87 kWh a été essayé sur une vraie voiture : **testeurs bienvenus** pour les autres
+  (ouvre une issue). Renault a modifié son API privée plusieurs fois en 2026 : elle peut casser du jour au lendemain, et
   s'en servir est ton choix et ta responsabilité au regard des conditions de My Renault (usage personnel et non
   commercial). Aucun lien avec Renault.
 - **Données centrées sur la France** (base nationale des bornes, tarifs, interface en français).

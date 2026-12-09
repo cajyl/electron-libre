@@ -37,8 +37,10 @@ Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Pl
 
 ## Relier l'iPhone à ton serveur
 
-1. Sur le serveur, ouvre l'appli web : **Plus › Appareils › Relier un iPhone** (ou `chargeplan pair` dans un
-   terminal). Un QR code s'affiche, valable 10 minutes, utilisable une seule fois.
+1. Ouvre l'appli web de ton serveur dans un navigateur. Serveur neuf : elle te propose d'en faire le tien (**C'est
+   mon serveur**, dans les 15 minutes après son démarrage), sans clé à recopier. Puis **Plus › Appareils › Relier un
+   iPhone** (secours : `chargeplan pair` dans un terminal). Un QR code s'affiche, valable 10 minutes, une seule fois.
+   L'appli web ouverte sur l'iPhone lui-même propose « Cet iPhone : ouvrir dans l'appli », sans QR code.
 2. Vise-le avec l'appareil photo de l'iPhone (ou « Scanner le QR code » dans l'appli). L'appli demande de confirmer
    l'adresse du serveur, puis reçoit **sa propre clé**, rangée dans le trousseau de l'iPhone.
 3. C'est tout. L'appareil apparaît dans **Plus › Appareils**, d'où il se retire d'un geste.

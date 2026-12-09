@@ -38,7 +38,7 @@ targets:
     info:
       path: Config/Generated/App-Info.plist
       properties:
-        CFBundleDisplayName: Électron
+        CFBundleDisplayName: Électron libre
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -103,7 +103,7 @@ targets:
     info:
       path: Config/Generated/Watch-Info.plist
       properties:
-        CFBundleDisplayName: Électron
+        CFBundleDisplayName: Électron libre
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
@@ -125,7 +125,7 @@ targets:
     info:
       path: Config/Generated/WatchWidgets-Info.plist
       properties:
-        CFBundleDisplayName: Électron
+        CFBundleDisplayName: Électron libre
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

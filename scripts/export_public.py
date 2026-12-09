@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOW = [
     "chargeplan/**", "ios/**", "android/**", "tests/**", "profiles/**", "scripts/export_public.py",
     "README.md", "README.fr.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE", "docs/API.md", "docs/public/**",
+    "docs/PROFILS-SOURCES.md",
     "Dockerfile", "docker-compose.yml", ".dockerignore", ".gitignore", "pyproject.toml",
     "config.example.yaml", "mes_prix.example.yaml", "requirements.lock",
 ]

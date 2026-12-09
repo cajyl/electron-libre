@@ -65,14 +65,15 @@ cp config.example.yaml config.yaml        # your home, your car's AC power
 docker compose up -d
 docker compose exec chargeplan chargeplan renault-login   # e-mail code; your password is never stored
 docker compose exec chargeplan chargeplan import          # the national charger database
-docker compose exec chargeplan chargeplan key             # your server's main key, to paste once in the web app
 tailscale serve --bg 8080                                 # https://<machine>.<tailnet>.ts.net, for your devices only
 ```
 
 <img src="docs/public/accueil.png" width="240" align="right" alt="First launch of the iPhone app: scan the server's QR code, or try it with sample data">
 
-Open that address, paste the key, then go to **Plus › Appareils › Relier un iPhone** and scan the QR code with your
-iPhone's camera: the phone gets its own key, you never type it. No server yet? The iPhone app has a demo mode with
+Open that address within 15 minutes of starting the server: it offers to make it yours (**C'est mon serveur**), no
+key to copy, like Home Assistant's first run. Then **Plus › Appareils › Relier un iPhone** and scan the QR code with
+your iPhone's camera: the phone gets its own key, you never type it. Another browser (a second computer, your
+partner's phone) gets a one-time link from **Relier un navigateur**. Missed the 15 minutes? Restart the container. No server yet? The iPhone app has a demo mode with
 sample data. Notifications go through [ntfy](https://ntfy.sh)
 (self-hostable). The interface is in French for now (English is on the roadmap).
 
@@ -81,8 +82,12 @@ sample data. Notifications go through [ntfy](https://ntfy.sh)
 - **Closed by default.** The server creates a long random key on first start and every route requires a key. The
   container only listens on the machine itself; reach it through Tailscale (or WireGuard, or an HTTPS reverse
   proxy). Opening port 8080 to your home network is one line in `docker-compose.yml`, your call.
-- **Each device has its own key**, handed over once by a one-time QR code (10 minutes, single use), stored in the
-  iPhone's keychain, revocable in one tap. A device key cannot add or remove other devices. The server only stores
+- **First run without a key to copy**: the first browser to open a new server becomes its owner, only within 15
+  minutes of startup, only once, and only from a private network (home LAN or Tailscale; requests relayed from the
+  Internet by a tunnel or Tailscale Funnel are refused). Set it up before exposing anything.
+- **Each device has its own key**, handed over once by a one-time QR code or link (10 minutes, single use), stored in
+  the iPhone's keychain, revocable in one tap. Only the owner browser (or the server's main key) adds or removes
+  devices. The server only stores
   hashes. The iPhone app refuses to send a key in clear text, except to a Tailscale address.
 - **Notification buttons** carry a signature for that one action, valid 36 hours and usable once; never the key.
   With the public ntfy.sh, pick a long unguessable topic, or better, run your own ntfy with a token.
@@ -93,7 +98,11 @@ sample data. Notifications go through [ntfy](https://ntfy.sh)
 
 ## Honest limits
 
-- **Renault only for now**, through [renault-api](https://github.com/hacf-fr/renault-api), an unofficial library.
+- **Renault and Dacia only for now**, through [renault-api](https://github.com/hacf-fr/renault-api), an unofficial
+  library. Profiles for the Zoe, Twingo, Mégane, Scénic, R5, R4 and Spring, every value sourced in
+  [docs/PROFILS-SOURCES.md](docs/PROFILS-SOURCES.md), picked automatically from the car's model and the battery size
+  measured from its charge history; the buttons follow what Renault allows for each model. Only the Scénic E-Tech
+  87 kWh has been tested on a real car: **testers wanted** for the others (open an issue).
   Renault changed its private API several times in 2026: it can break any day, and using it is your choice and
   your responsibility under My Renault's terms (personal, non-commercial use). Not affiliated with Renault.
 - **France-centric data** (national charger database, tariffs, French UI).

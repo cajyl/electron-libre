@@ -18,7 +18,7 @@ DEFAULTS = {
     "data_dir": "./data",
     "timezone": "Europe/Paris",
     "vehicle": {
-        "profile": "profiles/renault_scenic_etech_87.yaml",
+        "profile": "auto",   # choisi d'après le modèle et l'historique des charges ; ou un fichier de profiles/
         "provider": "renault",
         "ac_effective_kw": None,
         "renault": {"locale": "fr_FR", "vin": None},
@@ -118,6 +118,14 @@ class Config:
     def profile(self):
         v = self.raw["vehicle"]
         return load_profile(self.path(v["profile"]), {"ac_effective_kw": v.get("ac_effective_kw")})
+
+    @property
+    def auto_profile(self) -> bool:
+        return str(self.raw["vehicle"].get("profile") or "auto").lower() == "auto"
+
+    @property
+    def profiles_dir(self) -> Path:
+        return self.path("profiles") or ROOT / "profiles"
 
     def network_rules(self):
         rules_data = yaml.safe_load((PKG / "data" / "networks.yaml").read_text(encoding="utf-8"))

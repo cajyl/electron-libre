@@ -5,6 +5,8 @@
 
 id: renault_scenic_etech_87
 name: Renault Scénic E-Tech 87 kWh
+models: [XCB1SE]   # code du modèle chez Renault (profil auto)
+default: true      # sans historique des charges, le Scénic est pris en 87 kWh
 usable_kwh: 87   # utiles (brut 90 à 92 kWh selon les sources)
 
 connectors:

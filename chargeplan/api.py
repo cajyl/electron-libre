@@ -6,9 +6,11 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -166,9 +168,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         # un appareil relié par QR code : sa propre clé, valable même sans clé principale (8/12/2026) ; il ne peut ni
         # relier un autre appareil ni en retirer (sinon une clé volée se fabriquerait une remplaçante)
         if got.startswith("el_"):
-            did = devices.check(svc.con, got)
-            if did:
-                request.state.principal = f"device:{did}"
+            row = devices.lookup(svc.con, got)
+            if row:
+                request.state.principal = f"device:{row['id']}"
+                request.state.owner = row["role"] == "owner"   # le navigateur principal relie et retire les autres
                 return
         if token and got and hmac.compare_digest(got.encode(), token.encode()):
             request.state.principal = "master"
@@ -197,6 +200,48 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.include_router(api_v1.router(svc, auth))  # contrat des applis : voir chargeplan/api_v1.py
+
+    # ---- accueil d'un serveur neuf (9/12/2026) : le premier navigateur en devient le propriétaire, sans clé à
+    # recopier ; seulement tant que personne ne l'a fait, dans les minutes qui suivent le démarrage, et depuis le
+    # réseau de la maison ou le tailnet (voir security.is_private_request et SECURITY.md)
+    started = time.monotonic()
+    welcome_s = float(a.get("welcome_minutes", security.WELCOME_MINUTES)) * 60   # 0 : pas d'accueil
+    public_host = urlsplit(str(a.get("public_url") or "")).hostname
+    trusted_names = local_names | ({public_host.lower()} if public_host else set())
+
+    def welcome_state(request: Request) -> tuple[str | None, int]:
+        """(raison du refus ou None, secondes restantes)."""
+        if devices.welcome_used(svc.con):
+            return "owner", 0
+        left = int(welcome_s - (time.monotonic() - started))
+        if left <= 0:
+            return "late", 0
+        if not security.is_private_request(request, local_peers, trusted_names):
+            return "network", 0
+        return None, left
+
+    @app.get("/api/v1/welcome", tags=["v1"], response_model=api_v1.WelcomeOut,
+             summary="Ce serveur est-il neuf ? (le premier navigateur peut en devenir le propriétaire)")
+    async def welcome_get(request: Request):
+        why, left = welcome_state(request)
+        return api_v1.WelcomeOut(open=why is None, reason=why, seconds_left=left,
+                                 minutes=int(welcome_s // 60))
+
+    @app.post("/api/v1/welcome", tags=["v1"], response_model=api_v1.ClaimOut,
+              summary="Devenir le propriétaire d'un serveur neuf : la clé de ce navigateur, rendue une seule fois")
+    async def welcome_post(body: api_v1.WelcomeIn, request: Request):
+        why, _ = welcome_state(request)
+        if why:
+            raise HTTPException(403, api_v1.WELCOME_REFUSED[why].format(m=int(welcome_s // 60)))
+        key = devices.claim_owner(svc.con, body.name)
+        if not key:
+            raise HTTPException(409, api_v1.WELCOME_REFUSED["owner"])
+        name = (body.name or "Navigateur")[:60]
+        log.warning("accueil : %s est maintenant le propriétaire de ce serveur", name)
+        await asyncio.to_thread(notify.send, svc.cfg["notify"], "Ton serveur a un propriétaire",
+                                f"{name} vient d'en prendre la main. Pas toi ? Retire-le dans Plus, Appareils.",
+                                4, ["key"])
+        return api_v1.ClaimOut(key=key)
 
     @app.post("/api/v1/pairing/claim", tags=["v1"], response_model=api_v1.ClaimOut,
               summary="Échanger un code d'appairage (QR code) contre la clé de cet appareil ; sans clé, le code suffit")

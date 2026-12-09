@@ -6,6 +6,7 @@ des règles simples. Voir SECURITY.md.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import secrets
@@ -39,8 +40,8 @@ def ensure_api_token(cfg) -> str:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(token + "\n")
-            log.warning("clé principale créée dans %s : `chargeplan key` l'affiche (à coller une fois dans l'appli web)",
-                        path)
+            log.warning("clé principale créée dans %s (secours : `chargeplan key` l'affiche) ; pour commencer, ouvre "
+                        "l'appli web dans les %d minutes, elle te propose d'en faire la tienne", path, WELCOME_MINUTES)
     if len(token) < MIN_KEY_LEN:
         raise SystemExit(f"clé de l'API trop courte ({len(token)} caractères, {MIN_KEY_LEN} au moins) : retire-la pour "
                          "qu'une clé soit créée d'office, ou génère-en une avec `chargeplan key --new`")
@@ -82,6 +83,96 @@ def is_local_request(request, names: set[str], peers: set[str] = LOOPBACK) -> bo
     origin = request.headers.get("origin")
     if origin is not None and (urlsplit(origin).hostname or "") not in names:
         return False
+    return True
+
+
+# ------------------------------------------------------------------ accueil d'un serveur neuf (9/12/2026)
+# Comme Home Assistant ou Jellyfin, le premier navigateur qui ouvre l'appli en devient le propriétaire : plus de clé
+# à aller chercher sur le serveur. Trois verrous : seulement tant que personne ne l'a fait, seulement dans les
+# minutes qui suivent le démarrage (comme Portainer), seulement depuis le réseau de la maison ou le tailnet.
+WELCOME_MINUTES = 15
+FORWARD_HEADERS = ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip")
+# les seuls réseaux acceptés, écrits en clair (le « is_private » de Python compte aussi des plages de documentation)
+PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",   # réseaux de la maison (RFC 1918)
+    "100.64.0.0/10",                                    # Tailscale
+    "127.0.0.0/8", "169.254.0.0/16",                    # la machine elle-même, lien local
+    "::1/128", "fc00::/7", "fe80::/10",                 # pareil en IPv6 (fd7a:115c:a1e0::/48 pour Tailscale)
+))
+
+
+def _private_ip(value: str) -> bool:
+    """Adresse du réseau local, du tailnet ou de la machine ; tout le reste (Internet, « unknown »...) est refusé."""
+    v = (value or "").strip().strip('"')
+    if v.startswith("["):
+        v = v[1:].split("]", 1)[0]
+    elif v.count(":") == 1:         # « 192.168.1.20:51234 »
+        v = v.split(":", 1)[0]
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip in n for n in PRIVATE_NETS if n.version == ip.version)
+
+
+def _forwarded_for(headers) -> list[str]:
+    """Les adresses d'origine annoncées par les relais (Caddy, Traefik, tunnel Cloudflare, ngrok...)."""
+    out = []
+    for h in FORWARD_HEADERS:
+        out += [x.strip() for x in (headers.get(h) or "").split(",") if x.strip()]
+    for part in (headers.get("forwarded") or "").replace(";", ",").split(","):
+        k, _, v = part.strip().partition("=")
+        if k.strip().lower() == "for":
+            out.append(v.strip())
+    return out
+
+
+# noms qu'on ne peut pas acheter, donc qu'une page piégée ne peut pas faire pointer vers ce serveur (rebinding DNS)
+SAFE_SUFFIXES = (".local", ".home.arpa", ".internal", ".localhost", ".ts.net")
+
+
+def is_trusted_host(value: str, names: set[str] = frozenset()) -> bool:
+    """Le nom demandé (`Host`) est une adresse IP, un nom d'un seul mot (« nas »), un nom réservé aux réseaux privés,
+    un nom Tailscale, ou un nom réglé (`api.public_url`, `api.local_names`). Un autre nom peut appartenir à
+    n'importe qui : une page piégée qui le ferait pointer vers ce serveur passerait pour « la même page »."""
+    name = _host_name(value).rstrip(".")
+    if not name:
+        return False
+    if name in names:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return "." not in name or name.endswith(SAFE_SUFFIXES)
+
+
+def is_private_request(request, extra_peers: set[str] = frozenset(), names: set[str] = frozenset()) -> bool:
+    """Vrai pour une requête venue du réseau de la maison ou du tailnet, sans relais vers Internet, et lancée par la
+    page de l'appli elle-même (pas par un autre site ouvert dans le même navigateur).
+
+    Un relais qui annonce une adresse d'Internet (tunnel Cloudflare, Tailscale Funnel, Caddy exposé) est refusé, comme
+    un nom demandé qui pourrait appartenir à une page piégée (`is_trusted_host`) ; un relais muet exposé sur Internet
+    ne se repère pas : d'où aussi le délai après le démarrage, et l'accueil qui ne sert qu'une fois."""
+    peer = request.client.host if request.client else ""
+    if peer not in extra_peers and not _private_ip(peer):
+        return False
+    if "tailscale-funnel-request" in request.headers:   # posé par Tailscale sur ce qui vient d'Internet par Funnel
+        return False
+    if not all(is_trusted_host(request.headers[h], names) for h in ("host", "x-forwarded-host") if h in request.headers):
+        return False
+    if not all(_private_ip(x) for x in _forwarded_for(request.headers)):
+        return False
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    if origin is not None:   # vieux navigateur sans Sec-Fetch-Site : l'origine doit être l'adresse demandée
+        hosts = {_host_name(request.headers.get(h, "")) for h in ("host", "x-forwarded-host")} - {""}
+        return (urlsplit(origin).hostname or "") in hosts
     return True
 
 

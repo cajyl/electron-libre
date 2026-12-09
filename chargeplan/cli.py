@@ -128,6 +128,9 @@ def main(argv=None):
     p.add_argument("--new", action="store_true", help="en crée une nouvelle (l'ancienne ne marche plus)")
     p = sub.add_parser("unpair", help="retire un appareil (sa clé ne marche plus)")
     p.add_argument("id", type=int)
+    p = sub.add_parser("welcome", help="l'accueil d'un serveur neuf : où il en est ; --reopen le rouvre (secours)")
+    p.add_argument("--reopen", action="store_true",
+                   help="rouvre l'accueil au prochain démarrage : le premier navigateur deviendra propriétaire")
     sub.add_parser("stats", help="conso réelle par température et type de route")
     p = sub.add_parser("bilan", help="bilan mensuel")
     p.add_argument("month", nargs="?", help="AAAA-MM (défaut : mois en cours)")
@@ -175,8 +178,19 @@ def main(argv=None):
         info = asyncio.run(prov.login(email, pwd, ask_code=ask, choose_email=choose))
         print(f"OK : {info.get('model') or 'véhicule'} ({info.get('model_code') or '?'}), VIN {info['vin'][:6]}…, "
               "jeton enregistré. Appareil mémorisé : pas de nouveau code avant ~30 jours.")
-        if info.get("model_code") and info["model_code"] != "XCB1SE":
-            print("Attention : ce n'est pas un Scénic E-Tech (XCB1SE), vérifie vehicle.profile.")
+        from . import profiles
+        svc = _svc(args)
+        prof = svc.resolve_profile()
+        if svc.cfg.auto_profile:
+            print(f"Profil de la voiture : {prof.name}" + (
+                " (aucun profil pour ce modèle : le générique, sa capacité se mesurera sur l'historique des charges ;"
+                " ajoute le tien dans profiles/)" if prof.chosen.get("generic") else "."))
+        else:
+            mine = next((p for p in profiles.catalog(svc.cfg.profiles_dir) if p["id"] == prof.id), None)
+            code = (info.get("model_code") or "").upper()
+            if code and mine and mine["models"] and code not in mine["models"]:
+                print(f"Attention : le profil réglé ({prof.name}) n'est pas celui de ce modèle ; "
+                      "mets vehicle.profile: auto.")
     elif args.cmd == "doctor":
         from . import doctor
         marks = {"ok": "✔", "attention": "!", "erreur": "✘"}
@@ -328,6 +342,15 @@ def main(argv=None):
         print(key)
         print("Clé principale : ne la donne à aucun appareil (relie-les par QR code). "
               + ("Redémarre le serveur pour qu'il la prenne." if args.new else ""), file=sys.stderr)
+    elif args.cmd == "welcome":
+        from . import devices, security
+        svc = _svc(args)
+        m = svc.cfg["api"].get("welcome_minutes", security.WELCOME_MINUTES)
+        if args.reopen:
+            devices.reopen_welcome(svc.con)
+            print(f"Accueil rouvert : redémarre le serveur, puis ouvre l'appli web dans les {m} minutes.")
+        else:
+            print("déjà servi" if devices.welcome_used(svc.con) else f"ouvert {m} minutes après chaque démarrage")
     elif args.cmd == "unpair":
         from . import devices
         print("retiré" if devices.revoke(_svc(args).con, args.id) else "inconnu ou déjà retiré")
