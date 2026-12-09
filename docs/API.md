@@ -1,0 +1,67 @@
+# API v1 : le contrat des applis
+
+Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voiture (Android Automotive). Créée le
+7 décembre 2026. Le code est dans `chargeplan/api_v1.py`.
+
+## La promesse
+
+- Dans `/api/v1`, un champ ne change jamais de nom ni de sens. On peut en ajouter ; en retirer ou en changer le
+  sens oblige à ouvrir `/api/v2`.
+- Les routes sans version (`/api/...`) servent l'appli web et peuvent bouger sans prévenir : une appli native ne
+  s'en sert pas.
+- Toutes les routes exigent une clé, en-tête `Authorization: Bearer <clé>` : la clé de l'appareil (donnée par
+  `POST /api/v1/pairing/claim` contre le code du QR code, ou par `chargeplan device-key`), ou la clé principale du
+  serveur. Seule la clé principale relie ou retire des appareils. `?token=` dans l'adresse ne vaut que pour lire
+  (GET). Trop d'essais ratés : 429 pendant quelques minutes. Une même commande de la voiture (klaxon, feux, clim,
+  limite) au plus toutes les 20 s (429 sinon). Corps de requête : 64 Ko au plus.
+- La description complète est servie par le serveur : `/openapi.json` (pour générer le code des applis) ; les pages
+  lisibles `/docs` seulement avec `api.docs: true` (elles chargent leur code depuis un CDN).
+- Accès : l'adresse de ton serveur, de préférence sur ton réseau privé (Tailscale, WireGuard). La voiture n'étant
+  pas sur ce réseau, son appli demandera une adresse joignable de l'extérieur, protégée par sa clé.
+
+## Les routes
+
+| Route | Pour quoi |
+|---|---|
+| `GET /api/v1/glance` | Tout ce qu'un widget, une complication ou l'écran CarPlay affiche, en un appel : batterie, autonomie, branchée, en charge, limite, charge en cours (objectif, heures prévues, heure limite de débranchement), mot du jour, prochain trajet dans les 48 h, meilleure borne favorite à proximité (libre de préférence), météo à la voiture (`weather` : température, libellé, pictogramme, tendance, mini et maxi des 12 h ; ajoutée le 8/12/2026, la voiture ne renvoyant pas la température extérieure). La clim : `car.hvac` est le dernier état brut remonté par la voiture, souvent périmé ; `car.hvac_state` (`on` si l'état a moins de 10 min, `on_stale`, `starting`, `stopping` pour une commande pas encore confirmée, `off`, absent si on ne sait rien), `car.hvac_label` (le même en clair) et `car.hvac_ts` disent ce qu'on peut affirmer (8/12/2026) |
+| `GET /api/v1/vehicle` | Dernier état connu de la voiture (dont sa dernière position, `lat` et `lon`, ajoutées le 7/12/2026 pour la carte de l'iPhone ; aussi dans `glance.car`) |
+| `GET /api/v1/charge` | La charge en cours, ou `null` |
+| `GET /api/v1/favorites` | Les bornes favorites à proximité, avec les points libres et le prix au kWh pour la voiture, et leurs coordonnées (`lat`, `lon`, ajoutées le 7/12/2026) |
+| `GET /api/v1/chargers/near` | Les bornes autour d'un point (`lat`, `lon` ; la voiture par défaut), les favorites à portée d'abord, puis les meilleures autres pour cette voiture (moins de 3 kW annoncés : écartées, `min_kw`) : coordonnées, rapide ou non, points libres, prix au kWh et coût de la charge jusqu'à 80 %, fiabilité de 0 à 100 avec deux raisons, rang de favorite, ouverte ou non (ajoutée le 7/12/2026 pour l'appli de la voiture) |
+| `GET /api/v1/trips` | Les grands trajets à venir (calendrier « Charge Voiture » et question de la semaine) avec leur verdict et leur phrase, et la batterie prévue sur sept jours (rythme constaté en % par jour, seuil, moment de passer sous le seuil, moment conseillé pour brancher, points de la courbe) ; onglet Trajets de l'iPhone (ajoutée le 7/12/2026) |
+| `GET /api/v1/month?m=AAAA-MM` | Le bilan d'un mois (le mois en cours par défaut) : coût connu (payé, sinon estimé), prix moyen du kWh à la borne, énergie, recharges vues par la voiture, km et conso, conso selon la température, ce qui a bien marché et ce qui a coûté ; même calcul que l'onglet Bilan de l'appli web (ajoutée le 7/12/2026) |
+| `GET /api/v1/notifications` | Les notifications, rangées par thème (`group` : `batterie`, `charge`, `stationnement`, `voiture`), avec leur état (ajoutée le 7/12/2026) |
+| `POST /api/v1/notifications` | Activer ou couper des notifications (`{"fin_charge": false}`) ; renvoie la liste à jour |
+| `POST /api/v1/vehicle/readings` | Un relevé envoyé par une appli (`source` : `voiture`, `telephone`, `montre`). L'appli de la voiture lit le % en direct : plus d'heure de retard du cloud. Un relevé plus ancien que le dernier connu est ignoré ; un relevé branché ouvre la session de charge comme un relevé du cloud |
+| `POST /api/v1/charge/limit` | Régler la limite de charge de la voiture (`{"pct": 80}`, de 50 à 100) |
+| `POST /api/v1/climate/start` | Lancer la clim : la voiture chauffe ou refroidit l'habitacle jusqu'à la température (`{"temperature": 21}` facultatif). Les applis ne la lancent jamais d'un seul toucher : une feuille ou une question la confirme |
+| `GET /api/v1/climate` | La clim avant les départs (8/12/2026) : le mode auto (`auto`), les seuils (`heat_below_c`, `cool_above_c`), les lancements prévus (`planned` : titre, départ, heure de lancement, raison, température, noté à la main ou non) et les départs notés à la main |
+| `POST /api/v1/climate/auto` | `{"on": true}` : préparer la voiture avant chaque départ connu (calendrier, trajets) ; coupé, les lancements prévus pour eux sont annulés, les départs notés à la main restent |
+| `POST /api/v1/climate/departure` | `{"at": "08:10", "temperature": 21}` : « Je pars à », toujours préparé si le temps le demande ; répond une phrase (« Clim lancée à 7 h 50 pour ton départ de 8 h 10 (2 °C dehors), 21 °C visés ») et le plan |
+| `DELETE /api/v1/climate/departure/{id}` | Retirer un départ noté |
+| `POST /api/v1/climate/skip` | `{"key": "..."}` : « Pas cette fois » pour un lancement prévu |
+| `POST /api/v1/climate/stop` | Arrêter la clim (ajouté le 8/12/2026 ; 409 si le fournisseur ne sait pas, 502 si la voiture refuse) |
+
+## Exemple
+
+```
+GET /api/v1/glance
+{
+  "v": 1,
+  "updated_at": "2026-12-07T13:40:00+00:00",
+  "name": "Scénic E-Tech",
+  "car": {"soc": 100, "range_km": 401, "plugged": false, "charging": false, "place": "à la maison", "age_min": 7, ...},
+  "limit_pct": 100,
+  "charge": null,
+  "brief": {"title": "Tranquille jusqu'à samedi soir.", "detail": "...", "tone": "ok"},
+  "next_trip": null,
+  "favorite": {"id_station": "FRXXXE500", "name": "Rue de la Gare", "rank": 1, "free": 1, "total": 4, "eur_kwh": 0.37},
+  "weather": {"temp": 3.0, "label": "couvert", "icon": "nuage", "trend": "pluie vers 18 h", "min": 1.0, "max": 5.0}
+}
+```
+
+## Ensuite
+
+- Notifications des applis natives (APNs pour l'iPhone et la montre) : enregistrement des appareils.
+- Activité en direct de la charge (écran verrouillé, Dynamic Island, CarPlay) : mise à jour poussée par le serveur.
+- Historique et bilan en v1 quand les écrans natifs en auront besoin.

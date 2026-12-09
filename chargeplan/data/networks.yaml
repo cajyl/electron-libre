@@ -1,0 +1,218 @@
+# Prix vérifiés à la main, sans abonnement (CB, QR code ou appli gratuite du réseau), TTC.
+# `match` : expressions régulières (insensibles à la casse) testées sur les champs de la station :
+# operator, enseigne, name, id_station, address ; `any` les teste tous à la fois. Plusieurs clés = ET.
+# Préférer `operator` : sur la vraie base, « Lidl » apparaît aussi dans l'enseigne de stations Allego,
+# Atlante ou Electra installées sur un parking Lidl, à un autre prix (vérifié le 6/12/2026).
+#
+# Deux sortes de règles :
+# - grille nationale fixe : passe avant tout ce que publie la borne (sauf ton propre tarif) ;
+# - `fallback: true` : prix habituel d'un réseau dont le prix varie selon la station ; ne sert que si
+#   la borne ne publie aucun prix exploitable, et l'affichage le dit. `confidence` : 0,6 si la grille est
+#   sûre mais variable, 0,4 à 0,5 si elle vient d'un comparateur ou d'une source non datée.
+# `dc` / `ac` : prix de base ; `windows` / `by_hour` : créneaux ou durée (`after_min`, depuis le début de
+# la session) qui remplacent le prix ; `idle` : frais d'occupation une fois la charge finie.
+# Revérifie de temps en temps : les promos changent. Recherche du 6/12/2026, sources ci-dessous.
+
+networks:
+  # ------------------------------------------------------------ grilles nationales fixes
+  - match: { operator: "^lidl" }
+    ac: { eur_kwh: 0.18 }
+    dc: { eur_kwh: 0.29 }
+    note: "Lidl : prix via l'appli Lidl Plus (offre à durée limitée). Sans l'appli : 0,29 AC / 0,39 DC."
+    verified: 2026-12-05
+    source: https://selectra.info/energie/actualites/marche/lidl-leclerc-recharge-conditions-empreinte-22-kw
+
+  - match: { operator: "izivia", name: "izivia fast|mcdonald" }  # l'enseigne réelle est un numéro (« 1261 »)
+    dc: { eur_kwh: 0.35 }
+    by_hour:
+      - { from: "09:00", to: "11:30", eur_kwh: 0.30, dc: true }
+      - { from: "15:00", to: "18:00", eur_kwh: 0.30, dc: true }
+    note: "IZIVIA FAST (McDonald's) : 0,30 de 9h à 11h30 et de 15h à 18h, 0,35 sinon, par kWh entamé."
+    verified: 2026-12-06
+    source: https://www.meilleurecharge.fr/blog/recharge-mcdonalds-trajet-voiture-electrique
+
+  - match: { operator: "tesla", name: "m[aâ]con|sanc[eé]" }
+    dc: { eur_kwh: 0.43 }
+    by_hour:
+      - { from: "16:00", to: "20:00", eur_kwh: 0.47, dc: true }
+    idle: [{ eur_min: 1.0 }]
+    note: "Superchargeur Mâcon, tarif non-Tesla. Frais d'occupation jusqu'à 1 €/min (si la station est chargée)."
+    verified: 2026-12-05
+    source: https://tesla.com/en_JO/findus/location/supercharger/maconfrsupercharger
+
+  - match: { operator: "ionity" }
+    dc: { eur_kwh: 0.55 }
+    note: "Ionity Direct (CB, sans appli). 0,52 dans l'appli Ionity."
+    verified: 2026-10-22
+    source: https://selectra.info/energie/actualites/marche/retour-1er-novembre-autoroute-recharge-abonnement
+
+  - match: { operator: "^e\\.?\\s?leclerc" }  # réseau Charge E-Lec (« E.Leclerc | FR*LE2 »), pas les Electra ou EVzen des parkings Leclerc
+    ac: { eur_kwh: 0.17 }
+    note: "E.Leclerc 22 kW via l'appli Charge E-Lec (depuis le 5 octobre 2026)."
+    verified: 2026-11-15
+    source: https://www.jechange.fr/energie/electricite/news/recharge-auchan-0-09-euro-kwh-plein-electrique-moins-cher-marche
+
+  - match: { operator: "allego" }  # dont les stations « Carrefour Energies » exploitées par Allego
+    dc: { eur_kwh: 0.59 }
+    ac: { eur_kwh: 0.39 }
+    idle: [{ eur_min: 0.248, after_min: 45, dc: true }]
+    note: "Allego à l'acte : DC 0,49 jusqu'à 50 kW, 0,59 au-delà ; appli Allego Smart 0,47 / 0,56. Occupation sur bornes rapides : minutes sans charge facturées après 45 min de session."
+    verified: 2026-12-06
+    source: https://www.allego.eu/fr/tarifs
+
+  - match: { operator: "fastned" }
+    dc: { eur_kwh: 0.61 }
+    note: "Fastned France : 0,61 par CB, 10 % de moins par l'appli gratuite."
+    verified: 2026-12-06
+    source: https://www.fastnedcharging.com/fr/tarifs
+
+  # ------------------------------------------------------------ prix de repli (varient selon la station)
+  - match: { operator: "qwello", address: "\\b71\\d{3}\\b" }  # concession SYDESL, Saône-et-Loire seulement
+    fallback: true
+    confidence: 0.6
+    ac: { eur_kwh: 0.30 }
+    windows:
+      - { from: "00:00", to: "00:00", after_min: 295, eur_min: 0.02 }
+    note: "Qwello, réseau SYDESL (71) : 0,30 €/kWh + 0,02 €/min lus sur une facture d'une borne du réseau (6/12/2026), supposés identiques sur les autres bornes du 71."
+    verified: 2026-12-07
+    source: facture Qwello du 6/12/2026
+
+  - match: { operator: "total ?energies" }
+    fallback: true
+    confidence: 0.6
+    dc: { eur_kwh: 0.65 }
+    ac: { eur_kwh: 0.55 }
+    idle: [{ eur_min: 0.50, after_min: 45 }]
+    note: "TotalEnergies : 0,52 à 0,55 jusqu'à 50 kW, 0,62 à 0,65 au-delà (haut de fourchette retenu). 0,50 €/min au-delà de 45 min branché."
+    verified: 2026-12-06
+    source: https://services.totalenergies.fr/particuliers/energies-vehicules/electrique-rechargeable/pourquoi-choisir-electrique-totalenergies
+
+  - match: { operator: "plenitude|be ?charge" }
+    fallback: true
+    confidence: 0.6
+    dc: { eur_kwh: 0.55 }
+    ac: { eur_kwh: 0.45 }
+    windows:
+      - { from: "00:00", to: "00:00", after_min: 60, eur_kwh: 0.69, dc: true }
+      - { from: "00:00", to: "00:00", after_min: 60, eur_kwh: 0.61, ac: true }
+    idle: [{ eur_min: 0.20, after_min: 60 }]
+    note: "Plenitude à l'acte : kWh à 0,61 (AC) / 0,69 (DC) après la 60e minute. Stationnement 0,12 à 0,30 €/min après 60 min gratuites suivant la fin de charge (compté ici depuis le début, par prudence)."
+    verified: 2026-12-06
+    source: https://www.eniplenitude.fr/mobilite-electrique/tarifs
+
+  - match: { operator: "evzen|smeg" }
+    fallback: true
+    confidence: 0.6
+    dc: { eur_kwh: 0.49 }
+    ac: { eur_kwh: 0.39 }
+    note: "EVzen : 0,39 AC, 0,49 DC, « les prix peuvent varier selon la station ». Préautorisation CB de 50 €."
+    verified: 2026-12-06
+    source: https://www.evzen.com/fr/recharger-mon-vehicule
+
+  - match: { operator: "qovoltis" }
+    fallback: true
+    confidence: 0.6
+    ac: { eur_kwh: 0.49 }
+    note: "QOVOLTIS offre Open : 0,49 €/kWh le plus souvent. QR code : pas de frais ; appli ou badge : 2 € par session."
+    verified: 2026-12-06
+    source: https://www.qovoltis.com/en/actualites/prix-recharge-electrique
+
+  - match: { id_station: "^FRGLYP", max_dc_kw: 24 }  # bornes de rue IZIVIA de la Métropole de Lyon (22 kW AC, 24 kW DC) ; pas les hubs 100-150 kW
+    fallback: true
+    confidence: 0.6
+    dc: { eur_kwh: 0.0 }
+    ac: { eur_kwh: 0.0 }
+    windows:
+      - { from: "08:00", to: "20:00", eur_min: 0.10 }
+      - { from: "20:00", to: "08:00", session_eur: 6.0 }
+      - { from: "20:00", to: "08:00", after_kwh: 20, eur_kwh: 0.38 }
+    idle: [{ from: "08:00", to: "20:00", eur_min: 0.10, dc: false }]
+    note: "Grille officielle IZIVIA Grand Lyon, tarif visiteur (pass IZIVIA ACCESS, carte bancaire, appli sans compte), bornes jusqu'à 24 kW : 6 €/h le jour à la minute branchée, stationnement compris ; la nuit 6 € de connexion puis 0,38 €/kWh au-delà de 20 kWh. Les bornes « jusqu'à 7 kW » coûtent 3,50 €/h le jour (classement de chaque borne non publié). Pass Grand Lyon Standard (5 €/mois) : 5 €/h et 5 € ; Fréquence (20 €/mois) : 4 €/h et 4 €. Autres badges : prix fixé par leur opérateur, non publié."
+    verified: 2026-12-08
+    source: https://izivia.com/installation-bornes-de-recharge/lyon-borne-de-recharge (grille du 01/03/2024, page modifiée le 21/04/2026) ; appli IZIVIA, fiche d'une borne de rue
+
+  - match: { id_station: "^FRGLYP", min_dc_kw: 25, max_dc_kw: 60 }  # hubs IZIVIA de la Métropole de Lyon jusqu'à 50 kW
+    fallback: true
+    confidence: 0.7
+    dc: { eur_kwh: 0.45 }
+    windows:
+      - { from: "00:00", to: "00:00", after_min: 45, eur_min: 0.20 }
+    note: "IZIVIA Grand Lyon, bornes jusqu'à 50 kW, tarif visiteur : 0,45 €/kWh, puis 0,20 €/min après 45 min (Pass Grand Lyon : 0,40 ou 0,30 €/kWh)."
+    verified: 2026-12-08
+    source: https://izivia.com/installation-bornes-de-recharge/lyon-borne-de-recharge
+
+  - match: { id_station: "^FRGLYP", min_dc_kw: 61 }  # hubs IZIVIA de la Métropole de Lyon de 100 kW et plus
+    fallback: true
+    confidence: 0.7
+    dc: { eur_kwh: 0.55 }
+    windows:
+      - { from: "00:00", to: "00:00", after_min: 45, eur_min: 0.20 }
+    note: "IZIVIA Grand Lyon, bornes de 100 kW et plus, tarif visiteur : 0,55 €/kWh, puis 0,20 €/min après 45 min (Pass Grand Lyon : 0,50 ou 0,40 €/kWh)."
+    verified: 2026-12-08
+    source: https://izivia.com/installation-bornes-de-recharge/lyon-borne-de-recharge
+
+  - match: { operator: "izivia" }  # hors McDonald's : Intermarché, Netto, Izivia Express
+    fallback: true
+    confidence: 0.4
+    dc: { eur_kwh: 0.55 }
+    note: "IZIVIA hors McDonald's : 0,35 à 0,55 selon le magasin (haut de fourchette retenu)."
+    verified: 2026-12-06
+    source: https://www.meilleurecharge.fr/operateur/izivia
+
+  - match: { operator: "power ?dot" }
+    fallback: true
+    confidence: 0.4
+    dc: { eur_kwh: 0.49 }
+    note: "Power Dot : 0,39 à 0,49 selon le site (comparateur, octobre 2026) ; pas de grille sur leur site, mais des tarifs par station dans le jeu QualiCharge (à importer)."
+    verified: 2026-12-06
+    source: https://www.meilleurecharge.fr/operateur/power-dot
+
+  - match: { operator: "driveco", any: "carrefour" }
+    fallback: true
+    confidence: 0.5
+    dc: { eur_kwh: 0.54 }
+    ac: { eur_kwh: 0.39 }
+    note: "Carrefour Énergies par DRIVECO : 22 kW 0,39 ; 50 kW 0,49 ; 150 kW 0,54. Grille publique de DRIVECO non trouvée."
+    verified: 2026-12-06
+    source: https://www.meilleurecharge.fr/operateur/carrefour
+
+  - match: { operator: "electra" }
+    fallback: true
+    confidence: 0.5
+    dc: { eur_kwh: 0.79 }
+    note: "Electra : 0,39 à 0,79 dans l'appli gratuite selon la station et l'affluence, CB « à partir de » 0,64 à 0,82. Occupation 0,40 €/min au-delà de 80 % si la station est chargée."
+    verified: 2026-12-06
+    source: https://www.go-electra.com/fr/price/
+
+  - match: { operator: "tesla" }
+    fallback: true
+    confidence: 0.4
+    dc: { eur_kwh: 0.67 }
+    note: "Superchargeurs pour voitures non Tesla : 0,21 à 0,67 selon la station et l'heure (haut de fourchette retenu). Congestion jusqu'à 0,50 €/min au-delà de 80 %."
+    verified: 2026-12-06
+    source: https://www.tesla-mag.com/superchargeurs-tesla-france-prix-kwh-carte-autres-marques/
+
+  - match: { operator: "engie|vianeo" }
+    fallback: true
+    confidence: 0.5
+    dc: { eur_kwh: 0.60 }
+    note: "ENGIE Vianeo : CB à partir de 0,60, appli à partir de 0,54 ; 0,29 de 22h à 8h sur une sélection de bornes par l'appli (jusqu'au 31/12/2026)."
+    verified: 2026-12-06
+    source: https://www.engie-vianeo.com/tarifs-recharge-voiture-electrique/
+
+  - match: { operator: "atlante" }
+    fallback: true
+    confidence: 0.4
+    dc: { eur_kwh: 0.54 }
+    ac: { eur_kwh: 0.36 }
+    note: "Atlante ne publie pas ses prix hors appli myAtlante ; relevé d'un comparateur en octobre 2026."
+    verified: 2026-12-06
+    source: https://www.meilleurecharge.fr/operateur/atlante
+
+  - match: { operator: "sowatt" }
+    fallback: true
+    confidence: 0.4
+    dc: { eur_kwh: 0.56 }
+    note: "Sowatt : 0,56 par CB, 0,54 avec la carte Sowatt (source non datée, site en maintenance le 6/12/2026)."
+    verified: 2026-12-06
+    source: https://www.lachaineev.fr/tarif-57-sowatt.php

@@ -1,0 +1,891 @@
+"""Assemblage : config + base + profil + services externes. Utilisé par la CLI, l'API et les tâches."""
+
+from __future__ import annotations
+
+import json
+import time as _time
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from zoneinfo import ZoneInfo
+
+from . import (agenda, comfort, db, favorites, geo, insights, irve, monthly, notify, security, session, stats,
+               weekly)
+from .pricing import load_network_rules
+from .optimize import Need
+from .chargers import ChargeRequest, haversine_km, near, price_window
+from .config import Config
+from .energy import quand
+from .planner import Place, plan_trip
+from .vehicle import (ManualProvider, RenaultProvider, VehicleAuthError, VehicleState, detect_stall, history,
+                      latest_state, observed_consumption, store_state)
+
+log = logging.getLogger(__name__)
+
+# énergie au compteur de la borne pour 1 kWh de l'historique Renault (deux factures, 7/12/2026)
+GRID_PER_RENAULT_KWH_DC = 35.233 / 36.65
+GRID_PER_RENAULT_KWH_AC = 60.4 / 55.1
+
+
+class Service:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.con = db.connect(cfg.db_path)
+        self.profile = cfg.profile()
+        self.rules = self.load_rules()
+        self.tz = ZoneInfo(cfg["timezone"])
+        s = cfg["services"]
+        self.route_fn = partial(geo.route, osrm_url=s["osrm_url"])
+        self.temp_fn = lambda lat, lon, when: geo.temperature(lat, lon, when, s["open_meteo_url"])
+        self.weather_fn = lambda lat, lon: geo.weather_now(lat, lon, s["open_meteo_url"])
+        self.geocode_fn = partial(geo.geocode, endpoints=s.get("geocoders"))
+        self.pending_limit: float | None = None
+        self.cooldown = security.Cooldown(20)  # commandes de la voiture : une même commande au plus toutes les 20 s
+        self.calibration = None
+        self._home: tuple[str, Place | None] | None = None
+        notify.set_policy(self.notif_allowed)  # tes réglages : familles de notifications coupées ou non
+        try:
+            self.apply_calibration()
+        except Exception:  # noqa: BLE001
+            log.exception("calibration")
+
+    # ---- tarifs perso (formulaire de la carte) + fichiers ---------------------
+    def notif_allowed(self, kind: str) -> bool:
+        return insights.notif_prefs(self.con).get(kind, True)
+
+    def load_rules(self):
+        mine = []
+        for r in self.con.execute("SELECT id_station, rule FROM my_tariff"):
+            item = json.loads(r["rule"])
+            item["match"] = {"id_station": "^" + re.escape(r["id_station"]) + "$"}
+            item["personal"] = True
+            mine.append(item)
+        return load_network_rules({"networks": mine}) + self.cfg.network_rules()
+
+    def save_my_tariff(self, id_station: str, rule: dict) -> None:
+        self.con.execute("INSERT INTO my_tariff(id_station, rule, updated_ts) VALUES(?,?,?) ON CONFLICT(id_station) "
+                         "DO UPDATE SET rule=excluded.rule, updated_ts=excluded.updated_ts",
+                         (id_station, json.dumps(rule, ensure_ascii=False),
+                          datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        self.con.commit()
+        self.rules = self.load_rules()
+
+    # ---- conso réelle ---------------------------------------------------------
+    def apply_calibration(self):
+        stats.extract_drives(self.con, self.profile.usable_kwh, None)
+        cal = stats.calibrate(self.con)
+        self.calibration = cal
+        if cal.usable:
+            c = self.profile.consumption
+            c.reference_kwh_100 = cal.base_kwh_100
+            if cal.cold_per_deg is not None:
+                c.cold_penalty_per_deg = cal.cold_per_deg
+            if cal.hot_per_deg is not None:
+                c.hot_penalty_per_deg = cal.hot_per_deg
+            c.calibrated = cal.note
+        return cal
+
+    def daily_tick(self):
+        stats.extract_drives(self.con, self.profile.usable_kwh, self.temp_fn)
+        return self.apply_calibration().note
+
+    def comfort_tick(self):
+        return comfort.plan_comfort(self)
+
+    async def actions_tick(self):
+        return await comfort.run_due(self)
+
+    def backup_tick(self):
+        from . import backup
+        return backup.tick(self)
+
+    def monthly_tick(self):
+        return monthly.maybe_send(self)
+
+    # ---- voiture ------------------------------------------------------------
+    def provider(self):
+        v = self.cfg["vehicle"]
+        if v["provider"] == "renault":
+            return RenaultProvider(self.cfg.data_dir / "renault.json", v["renault"]["locale"], v["renault"]["vin"])
+        return ManualProvider(self.con)
+
+    async def poll_vehicle(self) -> VehicleState | None:
+        prov = self.provider()
+        try:
+            st = await prov.fetch()
+        except Exception as e:
+            self._vehicle_failure(e)
+            raise
+        db.set_meta(self.con, "vehicle:failures", "0")
+        if st and st.lat is None and self.cfg["vehicle"]["provider"] != "manual":
+            # position manquée cette fois : on garde la dernière connue, avec son heure (la voiture garée ne bouge pas)
+            r = self.con.execute("SELECT lat, lon, gps_ts, ts FROM vehicle_state WHERE lat IS NOT NULL "
+                                 "ORDER BY ts DESC LIMIT 1").fetchone()
+            if r:
+                st.lat, st.lon, st.gps_ts = r["lat"], r["lon"], r["gps_ts"] or r["ts"]
+        if st and self.cfg["vehicle"]["provider"] != "manual":
+            store_state(self.con, st)
+            try:
+                session.on_vehicle_state(self, st)
+            except Exception:  # noqa: BLE001
+                log.exception("suivi de session")
+        if st:
+            self._check_vehicle_alerts(st)
+        if self.pending_limit and getattr(prov, "supports_limit", False):
+            target, self.pending_limit = self.pending_limit, None
+            await self.set_limit(target)
+        return st
+
+    def _vehicle_failure(self, e: Exception) -> None:
+        """Prévient (une fois par jour) quand la voiture ne répond plus : sans relevé, tout le reste est aveugle."""
+        n = int(db.get_meta(self.con, "vehicle:failures", "0") or 0) + 1
+        db.set_meta(self.con, "vehicle:failures", str(n))
+        day = datetime.now(self.tz).date().isoformat()
+        cfg = self.cfg["notify"]
+        if isinstance(e, VehicleAuthError):
+            if notify.once(self.con, f"vehicle-auth:{day}"):
+                notify.send(cfg, "Reconnecte chargeplan à My Renault",
+                            "Le jeton a expiré : plus de relevé de batterie ni de suivi de charge. "
+                            "Lance `chargeplan renault-login` (code reçu par e-mail).", 4, ["key"], kind="systeme")
+        elif n >= 3 and notify.once(self.con, f"vehicle-down:{day}"):
+            notify.send(cfg, "La voiture ne répond plus",
+                        f"{n} relevés ratés d'affilée ({str(e)[:120]}). Les alertes de batterie sont en pause "
+                        "tant que ça dure.", 3, ["warning"], kind="systeme")
+
+    def endpoint_status(self, endpoint: str) -> str:
+        """« ok », « refusé » ou « non documenté » pour ta voiture (table de renault-api, sans réseau)."""
+        prov = self.provider()
+        if not isinstance(prov, RenaultProvider) or not prov.cred_path.exists():
+            return "non documenté"
+        try:
+            return prov.endpoint_status(endpoint)
+        except Exception:  # noqa: BLE001
+            return "non documenté"
+
+    def supports(self, endpoint: str) -> bool:
+        return self.endpoint_status(endpoint) == "ok"
+
+    # ---- accueil de l'appli ---------------------------------------------------
+    def place_label(self, lat: float | None, lon: float | None) -> str | None:
+        """« à la maison », un lieu nommé (« Chalet »), sinon la commune (géocodage inverse en cache)."""
+        if lat is None or lon is None:
+            return None
+        home = self.home_place()
+        if home and haversine_km(lat, lon, home.lat, home.lon) < 0.3:
+            return "à la maison"
+        from .patterns import name_for
+        named = name_for(self.con, lat, lon)
+        if named:
+            return f"chez {named}" if not named.lower().startswith(("chez", "au ", "à ")) else named
+        key = f"revgeo:{lat:.3f},{lon:.3f}"
+        cached = db.get_meta(self.con, key)
+        if cached is not None:
+            return cached or None
+        r = geo.reverse(lat, lon)
+        city = (r or {}).get("city") or ""
+        if r is not None:
+            db.set_meta(self.con, key, f"à {city}" if city else "")
+        return f"à {city}" if city else None
+
+    def outside_temp(self, st: VehicleState | None, now: datetime) -> tuple[float | None, str | None]:
+        """Température dehors : celle de la voiture si elle l'envoie (pas le Scénic), sinon la météo à sa
+        position, gardée une heure par endroit (Open-Meteo)."""
+        if st is None:
+            return None, None
+        if st.outside_temp is not None:
+            return st.outside_temp, "voiture"
+        place = (st.lat, st.lon) if st.lat is not None else None
+        if place is None:
+            home = self.home_place()
+            place = (home.lat, home.lon) if home else None
+        if place is None:
+            return None, None
+        key = f"meteo:{place[0]:.2f},{place[1]:.2f}:{now:%Y%m%d%H}"
+        cached = db.get_meta(self.con, key)
+        if cached is not None:
+            return (float(cached) if cached else None), "météo"
+        t = self.temp_fn(place[0], place[1], now)
+        db.set_meta(self.con, key, "" if t is None else str(t))
+        return t, "météo"
+
+    def weather(self, now: datetime | None = None) -> dict | None:
+        """Météo à la voiture (ou à la maison), gardée 30 min par endroit."""
+        now = now or datetime.now(self.tz)
+        st = latest_state(self.con)
+        place = (st.lat, st.lon) if st and st.lat is not None else None
+        if place is None:
+            home = self.home_place()
+            place = (home.lat, home.lon) if home else None
+        if place is None:
+            return None
+        key = f"meteo-now:{place[0]:.2f},{place[1]:.2f}:{now:%Y%m%d%H}{now.minute // 30}"
+        cached = db.get_meta(self.con, key)
+        if cached:
+            return json.loads(cached)
+        w = self.weather_fn(place[0], place[1])
+        if w:
+            db.set_meta(self.con, key, json.dumps(w, ensure_ascii=False))
+        return w
+
+    def home_summary(self, now: datetime | None = None) -> dict:
+        """Tout ce que l'écran d'accueil montre, en un appel (sans réseau, sauf géocodage inverse en cache)."""
+        from . import nudges
+        now = now or datetime.now(self.tz)
+        st = latest_state(self.con)
+        sess = session.current(self)
+        car = None
+        if st:
+            ref = st.data_ts or st.ts
+            try:
+                t = datetime.fromisoformat(ref.replace("Z", "+00:00"))
+                t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+                age = (now - t).total_seconds() / 60
+            except ValueError:
+                age = None
+            away, dist = nudges.where_is_car(self, st)
+            out_t, out_src = self.outside_temp(st, now)
+            gps_age = None
+            if st.gps_ts:
+                try:
+                    g = datetime.fromisoformat(st.gps_ts.replace("Z", "+00:00"))
+                    gps_age = round((now - (g if g.tzinfo else g.replace(tzinfo=timezone.utc))).total_seconds() / 60)
+                except ValueError:
+                    pass
+            power, power_src = st.power_kw, "voiture" if st.power_kw is not None else None
+            if power is None and sess and st.plugged:
+                power, power_src = session.derived_power_kw(self, sess, st), "montée du %"
+                if power is None and st.charging:
+                    k = session.car_implied_kw(self, st)  # temps restant annoncé par la voiture
+                    eff = self.profile.charge_efficiency_dc if sess.get("dc") else self.profile.charge_efficiency_ac
+                    power, power_src = (k / eff if k else None), "temps restant de la voiture"
+            car = {"soc": st.soc, "range_km": st.autonomy_km, "plugged": st.plugged, "charging": st.charging,
+                   "power_kw": round(power, 1) if power else None, "power_source": power_src if power else None,
+                   "mileage_km": st.mileage_km,
+                   "inside_temp": st.inside_temp, "hvac": st.hvac_status, "age_min": round(age) if age is not None else None,
+                   "lat": st.lat, "lon": st.lon, "away": away,
+                   "home_km": round(dist, 1) if dist is not None else None,
+                   "place": self.place_label(st.lat, st.lon), "charge_remaining_min": st.charge_remaining_min,
+                   "outside_temp": round(out_t, 1) if out_t is not None else None, "outside_source": out_src,
+                   "gps_ts": st.gps_ts, "gps_age_min": gps_age}
+            from . import comfort
+            hv = comfort.hvac_view(self, st.hvac_status, st.hvac_ts, now)
+            car.update(hvac_state=hv["state"], hvac_label=hv["label"], hvac_ts=hv["ts"])
+        lim = db.get_meta(self.con, "vehicle:limit")
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        su = start.astimezone(timezone.utc).isoformat()
+        month = stats.totals(self.con, su)
+        ch = self.con.execute("SELECT COUNT(*) n, COALESCE(SUM(kwh), 0) k FROM charge_history WHERE start_ts >= ?",
+                              (su,)).fetchone()
+        prov = self.provider()
+        nxt = self.con.execute("SELECT * FROM scheduled_action WHERE kind='hvac_start' AND status='pending' "
+                               "ORDER BY due_ts LIMIT 1").fetchone()
+        return {
+            "car": car, "profile": {"name": self.profile.name, "usable_kwh": self.profile.usable_kwh},
+            "limit": int(lim) if lim else None, "session": sess,
+            "month": {**month, "charges": ch["n"], "kwh_charged": round(ch["k"], 1)},
+            "comfort": {"next": json.loads(nxt["payload"]) | {"due": nxt["due_ts"]} if nxt else None,
+                        "available": bool(getattr(prov, "supports_hvac", False))},
+            "can": {"limit": bool(getattr(prov, "supports_limit", False)),
+                    "hvac": bool(getattr(prov, "supports_hvac", False)),
+                    "horn": bool(getattr(prov, "supports_horn", False)),
+                    "poll": self.cfg["vehicle"]["provider"] != "manual"},
+            "evening": db.get_meta(self.con, f"evening:{now.date().isoformat()}"),
+            "prefs": insights.get_prefs(self.con),
+            "vehicle": self.vehicle_info(),
+            "favorites": favorites.ranks(self.con),
+            "calendar_id": self.cfg["agenda"].get("calendar_id"),
+        }
+
+    async def refresh_vehicle_details(self) -> dict:
+        """Plaque, numéro de série et photos officielles de la voiture, gardés en local seulement (data/, jamais
+        versionné ; décision d'Augustin du 7/12/2026 : « tant que c'est du local, je veux que ce soit gardé »)."""
+        import httpx
+        prov = self.provider()
+        if not hasattr(prov, "details"):
+            raise ValueError("ce fournisseur ne donne pas la fiche du véhicule")
+        d = await prov.details()
+        folder = self.cfg.data_dir / "voiture"
+        folder.mkdir(parents=True, exist_ok=True)
+        got = []
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            for view, url in (d.get("images") or {}).items():
+                try:
+                    r = (await client.get(url)).raise_for_status()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("photo %s indisponible : %s", view, e)
+                    continue
+                if r.headers.get("content-type", "").startswith("image/png") and len(r.content) < 10 << 20:
+                    (folder / f"{view}.png").write_bytes(r.content)
+                    got.append(view)
+        info = {k: v for k, v in d.items() if k != "images"} | {"views": sorted(got),
+                                                                "fetched": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        db.set_meta(self.con, "vehicle:details", json.dumps(info, ensure_ascii=False))
+        return info
+
+    PARKING_DEFAULTS = {"lead_days": 2, "hour": "19:00", "daily": True}
+
+    def parking_settings(self) -> dict:
+        raw = db.get_meta(self.con, "parking:settings")
+        try:
+            mine = json.loads(raw) if raw else {}
+        except ValueError:
+            mine = {}
+        return {**self.PARKING_DEFAULTS, **{k: v for k, v in mine.items() if k in self.PARKING_DEFAULTS}}
+
+    def set_parking_settings(self, lead_days: int | None = None, hour: str | None = None,
+                             daily: bool | None = None) -> dict:
+        cur = self.parking_settings()
+        if lead_days is not None:
+            cur["lead_days"] = max(0, min(10, int(lead_days)))
+        if hour is not None:
+            h, m = hour.split(":")[:2]
+            cur["hour"] = f"{int(h):02d}:{int(m):02d}"
+        if daily is not None:
+            cur["daily"] = bool(daily)
+        db.set_meta(self.con, "parking:settings", json.dumps(cur))
+        self.parking_tick()
+        return cur
+
+    def parking(self, now: datetime | None = None) -> dict:
+        """Abonnement de stationnement résident : date de fin saisie dans l'appli, ou note « abonnement » du
+        calendrier dédié (la plus lointaine des deux : une nouvelle date = renouvellement noté)."""
+        now = now or datetime.now(self.tz)
+        raw = db.get_meta(self.con, "parking:resident")
+        info = json.loads(raw) if raw else {}
+        end, source = info.get("end"), (info.get("end_source") or "appli") if info.get("end") else None
+        a = self.cfg["agenda"]
+        if a.get("ical_url") and a.get("dedicated"):
+            try:
+                notes = [n for n in agenda.upcoming_notes(a["ical_url"], 24 * 62, now=now)
+                         if any(w in n.title.lower() for w in ("abonnement", "stationnement", "easypark"))]
+                if notes and (not end or notes[-1].start.astimezone(self.tz).isoformat(timespec="minutes") > end):
+                    end, source = notes[-1].start.astimezone(self.tz).isoformat(timespec="minutes"), "calendrier"
+                    # gardée en base : une fois la date passée, le calendrier ne la renvoie plus, et il faut
+                    # pouvoir continuer à rappeler tant que le renouvellement n'est pas noté
+                    stored = json.loads(db.get_meta(self.con, "parking:resident") or "{}")
+                    stored.update({"end": end, "end_source": "calendrier"})
+                    db.set_meta(self.con, "parking:resident", json.dumps(stored))
+            except Exception as e:  # noqa: BLE001
+                log.debug("notes du calendrier : %s", e)
+        info.update({"end": end, "source": source, "settings": self.parking_settings()})
+        if end:
+            e = datetime.fromisoformat(end)
+            e = e if e.tzinfo else e.replace(tzinfo=self.tz)
+            info["days_left"] = round((e - now).total_seconds() / 86400, 1)
+        return info
+
+    def parking_tick(self, now: datetime | None = None) -> str:
+        """Rappel du renouvellement : à partir de `lead_days` jours avant la fin, chaque jour à l'heure choisie
+        tant qu'une nouvelle date de fin n'est pas notée (ou seulement la veille et le jour même si `daily` est
+        coupé). Demande d'Augustin du 7/12/2026 : « si je m'en rends compte après une semaine, ça ferait cher »."""
+        now = now or datetime.now(self.tz)
+        pk = self.parking(now)
+        if not pk.get("end"):
+            return "pas de date"
+        st = pk["settings"]
+        e = datetime.fromisoformat(pk["end"])
+        e = e if e.tzinfo else e.replace(tzinfo=self.tz)
+        h, m = (int(x) for x in st["hour"].split(":"))
+        today = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        first = (e - timedelta(days=st["lead_days"])).replace(hour=h, minute=m, second=0, microsecond=0)
+        key = f"parking:{e:%Y%m%d%H%M}"
+        if not st["daily"]:
+            days = {first.date(), e.date()}
+            if today.date() not in days or today < now and today.date() != e.date():
+                return "pas aujourd'hui"
+        if now.date() < first.date():
+            return "trop tôt"
+        due = today if today >= now - timedelta(minutes=5) else None
+        if due is None:
+            return "déjà passé aujourd'hui"
+        late = (now - e).total_seconds() / 86400
+        if late > 0:
+            body = (f"Ton abonnement résident est terminé depuis {quand(e)}. Renouvelle-le dans EasyPark, puis note "
+                    f"la nouvelle date dans l'appli (sinon je te le redemande demain).")
+            title = "Stationnement : abonnement terminé"
+        else:
+            body = (f"Ton abonnement résident se termine {quand(e)}. Renouvelle-le dans EasyPark, puis note la "
+                    f"nouvelle date dans l'appli.")
+            title = "Abonnement résident à renouveler"
+        notify.schedule(self.con, f"{key}:{today:%Y%m%d}", due, title, body, 4, ["parking"],
+                        [notify.action_view("Noter le renouvellement", self.cfg["api"], "/#/plus/stationnement")],
+                        kind="stationnement")
+        return "programmé"
+
+    def set_parking(self, end: str | None = None, zone: str | None = None, price_eur: float | None = None) -> dict:
+        raw = db.get_meta(self.con, "parking:resident")
+        info = json.loads(raw) if raw else {}
+        if end is not None:
+            old = info.get("end")
+            info["end"], info["end_source"] = end or None, "appli"
+            if old and end and end > old:
+                notify.cancel(self.con, f"parking:{datetime.fromisoformat(old):%Y%m%d%H%M}")  # renouvelé : on se tait
+        if zone is not None:
+            info["zone"] = zone
+        if price_eur is not None:
+            info["price_eur"] = price_eur
+        db.set_meta(self.con, "parking:resident", json.dumps(info))
+        self.parking_tick()
+        return self.parking()
+
+    def vehicle_info(self) -> dict | None:
+        raw = db.get_meta(self.con, "vehicle:details")
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError:
+            return None
+
+    async def import_charge_history(self) -> int:
+        """Importe l'historique des charges de la voiture (Renault : 6 mois au plus)."""
+        prov = self.provider()
+        if not hasattr(prov, "charges"):
+            return 0
+        rows = await prov.charges(180)
+        n = 0
+        for c in rows:
+            if not c.get("chargeStartDate"):
+                continue
+            self.con.execute(
+                "INSERT INTO charge_history(start_ts, end_ts, soc_start, soc_end, kwh, minutes, status) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(start_ts) DO UPDATE SET end_ts=excluded.end_ts, "
+                "soc_start=excluded.soc_start, soc_end=excluded.soc_end, kwh=excluded.kwh, minutes=excluded.minutes, "
+                "status=excluded.status",
+                (c["chargeStartDate"], c.get("chargeEndDate"), c.get("chargeStartBatteryLevel"),
+                 c.get("chargeEndBatteryLevel"), c.get("chargeEnergyRecovered"), c.get("chargeDuration"),
+                 c.get("chargeEndStatus")))
+            n += 1
+        self.con.commit()
+        return n
+
+    def charge_history(self, days: int = 180) -> list[dict]:
+        """Les charges vues par la voiture, avec la borne quand on la connaît (suivie par l'appli, ou indiquée par
+        toi), le coût estimé à son tarif et le prix payé si tu l'as saisi."""
+        from .chargers import display_name, pricing_for
+        from .pricing import estimate_cost
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        mine = insights.owned_since(self.con)
+        if mine and mine > since[:10]:
+            since = mine  # l'historique d'avant toi ne compte pas
+        sessions = [dict(r) for r in self.con.execute(
+            "SELECT start_ts, id_station, station_name, dc FROM charge_session WHERE id_station IS NOT NULL")]
+        ac = self.profile.ac_effective_kw or self.profile.ac_max_kw
+        out = []
+        for r in self.con.execute("SELECT * FROM charge_history WHERE start_ts >= ? ORDER BY start_ts DESC",
+                                  (since.replace("+00:00", "Z"),)):
+            d = dict(r)
+            kw = (d["kwh"] or 0) / (d["minutes"] / 60) if d["minutes"] else None
+            d["avg_kw"] = round(kw, 1) if kw else None
+            # au-delà de ce que le chargeur embarqué accepte en AC, c'était forcément du courant continu
+            d["fast"] = bool(kw and kw > ac * 1.15)
+            d["kind"] = ("avortée" if (d["kwh"] or 0) < 0.5 else "rapide" if kw and kw > 30
+                         else "24 kW" if d["fast"] else "lente")
+            t0 = datetime.fromisoformat(d["start_ts"].replace("Z", "+00:00"))
+            if not d.get("id_station"):
+                for s_ in sessions:
+                    ts = datetime.fromisoformat(s_["start_ts"].replace("Z", "+00:00"))
+                    ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+                    if abs((ts - t0).total_seconds()) < 45 * 60:
+                        d["id_station"], d["station_source"] = s_["id_station"], "suivie par l'appli"
+                        break
+            elif not d.get("station_source"):
+                d["station_source"] = "indiquée par toi"
+            d["station_name"] = d["est_eur"] = d["est_source"] = None
+            # l'énergie de l'historique Renault n'est pas celle que compte la borne : 36,65 kWh annoncés pour 35,23 au
+            # compteur en DC (7/12/2026), 55,1 pour 60,4 en AC (5/12/2026, pertes du chargeur embarqué comprises)
+            d["kwh_grid"] = round(d["kwh"] * (GRID_PER_RENAULT_KWH_DC if d.get("fast") else GRID_PER_RENAULT_KWH_AC), 1) \
+                if d.get("kwh") else None
+            if d.get("id_station"):
+                row = self.con.execute("SELECT * FROM station WHERE id_station=?", (d["id_station"],)).fetchone()
+                if row:
+                    st = dict(row)
+                    d["station_name"] = display_name(st)
+                    if d["kwh"] and d["minutes"]:
+                        tariff, simple, src, _ = pricing_for(self.con, self.rules, st, d["fast"],
+                                                             t0.astimezone(self.tz))
+                        c = estimate_cost([(d["minutes"], d["kwh_grid"], kw or 0)], t0.astimezone(self.tz), simple,
+                                          tariff, src)
+                        if c.total_eur is not None:
+                            d["est_eur"], d["est_source"] = round(c.total_eur, 2), src
+            out.append(d)
+        return out
+
+    def annotate_charge(self, start_ts: str, id_station: str | None = None, paid_eur: float | None = None,
+                        note: str | None = None, clear_station: bool = False) -> dict:
+        r = self.con.execute("SELECT * FROM charge_history WHERE start_ts=?", (start_ts,)).fetchone()
+        if not r:
+            raise ValueError("charge inconnue")
+        if id_station and not self.con.execute("SELECT 1 FROM station WHERE id_station=?", (id_station,)).fetchone():
+            raise ValueError("borne inconnue")
+        sets, vals = [], []
+        if id_station or clear_station:
+            sets += ["id_station=?", "station_source=?"]
+            vals += [id_station, "indiquée par toi" if id_station else None]
+        if paid_eur is not None:
+            sets.append("paid_eur=?")
+            vals.append(paid_eur if paid_eur >= 0 else None)
+        if note is not None:
+            sets.append("note=?")
+            vals.append(note.strip()[:200] or None)
+        if sets:
+            self.con.execute(f"UPDATE charge_history SET {', '.join(sets)} WHERE start_ts=?", (*vals, start_ts))
+            self.con.commit()
+        return next(c for c in self.charge_history(400) if c["start_ts"] == start_ts)
+
+    async def set_limit(self, soc: float) -> int:
+        prov = self.provider()
+        if not getattr(prov, "supports_limit", False):
+            raise ValueError("ce fournisseur ne sait pas régler la limite de charge")
+        t = await prov.set_limit(soc)
+        db.set_meta(self.con, "vehicle:limit", str(t))
+        try:
+            session.readvise(self)  # la fin de charge et l'heure limite changent avec la limite
+        except Exception:  # noqa: BLE001
+            log.exception("conseil de charge après changement de limite")
+        notify.send(self.cfg["notify"], f"Limite de charge réglée à {t} %", "La voiture s'arrêtera d'elle-même.",
+                    2, ["white_check_mark"], kind="systeme")
+        return t
+
+    def home_station(self) -> dict | None:
+        h = self.cfg["home"]
+        place = self.home_place()
+        if not place:
+            return None
+        kw = h.get("charger_kw") or 2.3
+        return {"id_station": session.HOME_ID, "name": "Maison", "address": place.label, "operator": "",
+                "enseigne": "", "lat": place.lat, "lon": place.lon, "has_t2": 1, "has_dc": 0, "has_ccs": 0,
+                "max_kw": kw, "max_ac_kw": kw, "max_dc_kw": 0, "tariff_text": None, "tarif_ids": "[]",
+                "free": None}
+
+    # ---- trajets à venir (agenda + déclarés) -------------------------------
+    def invalidate_trips(self) -> None:
+        self._trip_cache = {}
+
+    def upcoming_trip_list(self, hours: float = 72, now: datetime | None = None, with_plan: bool = True) -> list[dict]:
+        if now is None:  # appels « maintenant » : gardés 90 s (les tests passent une heure fixe, sans cache)
+            cache = getattr(self, "_trip_cache", None)
+            if cache is None:
+                cache = self._trip_cache = {}
+            hit = cache.get((hours, with_plan))
+            if hit and _time.monotonic() - hit[0] < 90:
+                return [dict(t) for t in hit[1]]
+            res = self._upcoming_trip_list(hours, datetime.now(self.tz), with_plan)
+            cache[(hours, with_plan)] = (_time.monotonic(), res)
+            return [dict(t) for t in res]
+        return self._upcoming_trip_list(hours, now, with_plan)
+
+    def _upcoming_trip_list(self, hours: float, now: datetime, with_plan: bool) -> list[dict]:
+        out = []
+        a = self.cfg["agenda"]
+        if a.get("ical_url"):
+            try:
+                for t in agenda.upcoming_trips(a["ical_url"], hours, a["ignore_keywords"], self.cfg["timezone"],
+                                               now=now, dedicated=bool(a.get("dedicated"))):
+                    ov = self.agenda_override(t.base_uid)
+                    if ov.get("ignore"):
+                        continue
+                    where = ov.get("where") or t.location
+                    base = {"source": "agenda", "uid": t.base_uid, "title": t.title, "where": where,
+                            "guess": t.location, "needs_place": bool(a.get("dedicated")) and not t.has_location
+                            and not ov.get("where"), "round_trip": False}
+                    if t.stay:
+                        last = (t.end - timedelta(days=1)).replace(hour=15) if t.all_day else t.end
+                        stay = {"start": t.start.isoformat(), "end": last.isoformat(),
+                                "nights": max(1, (last.date() - t.start.date()).days)}
+                        if t.start >= now:
+                            out.append({**base, "id": t.uid + ":aller", "leg": "aller", "stay": stay,
+                                        "depart": t.start.isoformat(), "arrive_by": False})
+                        out.append({**base, "id": t.uid + ":retour", "leg": "retour", "stay": stay,
+                                    "depart": last.isoformat(), "arrive_by": False})
+                    else:
+                        out.append({**base, "id": t.uid, "depart": t.start.isoformat(), "arrive_by": True})
+            except Exception as e:  # noqa: BLE001
+                # l'adresse iCal est secrète : elle ne va jamais dans le journal (une erreur httpx la cite)
+                log.warning("agenda illisible : %s", re.sub(r"https?://\S+", "<adresse de l'agenda>", str(e)))
+        end = (now + timedelta(hours=hours)).isoformat()
+        cal = [t for t in out if t["source"] == "agenda"]
+        for r in self.con.execute("SELECT * FROM planned_trip WHERE depart_ts >= ? AND depart_ts <= ? "
+                                  "ORDER BY depart_ts", (now.isoformat(), end)):
+            # le même trajet ajouté aussi au calendrier « Voiture » : le calendrier fait foi (tu as pu l'y déplacer)
+            dep = datetime.fromisoformat(r["depart_ts"])
+            t_low = (r["title"] or "").lower()
+            if any(abs((datetime.fromisoformat(c["depart"]) - dep).total_seconds()) < 3 * 3600
+                   and (c["title"].lower() in t_low or t_low in c["title"].lower()
+                        or (c.get("where") or "").lower() in t_low) for c in cal):
+                continue
+            out.append({"source": "semaine", "id": f"pt{r['id']}", "pid": r["id"], "title": r["title"],
+                        "where": f"{r['lat']},{r['lon']}", "address": r["address"], "depart": r["depart_ts"],
+                        "round_trip": bool(r["round_trip"]), "arrive_by": False})
+        if with_plan:
+            for t in out:
+                try:
+                    dep = datetime.fromisoformat(t["depart"])
+                    retour = t.get("leg") == "retour"
+                    if retour or dep > now + timedelta(hours=48):
+                        # trop loin pour juger avec le % d'aujourd'hui (ou retour d'un séjour, où l'on recharge en
+                        # général sur place) : ce qu'il faudra au départ, et un arrêt si même plein ça ne suffit pas
+                        p = self.plan("maison" if retour else t["where"], dep, origin=t["where"] if retour else None,
+                                      soc=100, round_trip=False if retour else t["round_trip"])
+                        stop = p.stops[0] if p.stops else None
+                        if p.soc_target <= 100 and not stop:
+                            p.verdict = "retour" if retour else "prevoir"
+                            p.headline = (f"{'Pour rentrer, il' if retour else 'Il'} te faudra {p.soc_target:.0f} % "
+                                          f"au départ ({p.distance_km:.0f} km)")
+                        else:
+                            p.verdict = "arret"
+                            p.headline = (f"{p.distance_km:.0f} km{' pour rentrer' if retour else ''} : un arrêt en "
+                                          "route, même en partant plein"
+                                          + (f" ({stop['name']}, environ {stop['minutes']:.0f} min)" if stop else ""))
+                        if p.temp_c is not None:
+                            seasonal = any("normale de saison" in x for x in [*p.advice, *p.energy.explanation])
+                            p.headline += (f", {p.temp_c:.0f} °C (normale de saison)" if seasonal
+                                           else f", {p.temp_c:.0f} °C prévus").replace("-", "\u2212")
+                        t["plan"], t["distance_km"], t["soc_needed"] = p, p.distance_km, min(100.0, p.soc_target)
+                        t["far"] = True
+                        continue
+                    p = self.plan(t["where"], dep, round_trip=t["round_trip"])
+                    if t["arrive_by"]:
+                        p = self.plan(t["where"], dep - timedelta(minutes=p.duration_min + 10),
+                                      round_trip=t["round_trip"])
+                    self._covered_by_charge(p)
+                    t["plan"] = p
+                    t["distance_km"] = p.distance_km
+                    t["soc_needed"] = p.soc_target
+                    t["depart"] = p.depart
+                except Exception as e:  # noqa: BLE001
+                    log.warning("trajet '%s' ignoré : %s", t["title"], e)
+        return sorted(out, key=lambda t: t["depart"])
+
+    def agenda_override(self, uid: str) -> dict:
+        """Ce que tu as précisé pour un événement du calendrier (adresse exacte, ou « pas un trajet »). Rangé par
+        identifiant Google : ça suit l'événement quand tu changes ses dates."""
+        raw = db.get_meta(self.con, f"agenda:place:{uid}")
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+
+    def set_agenda_override(self, uid: str, where: str | None = None, ignore: bool = False) -> dict:
+        if not uid:
+            raise ValueError("événement inconnu")
+        if where:
+            if not self.geocode_fn(where):
+                raise ValueError(f"adresse introuvable : {where}")
+            data = {"where": where.strip()}
+        elif ignore:
+            data = {"ignore": True}
+        else:
+            data = {}
+        db.set_meta(self.con, f"agenda:place:{uid}", json.dumps(data, ensure_ascii=False))
+        self.invalidate_trips()
+        return data
+
+    def projected_soc(self, at: datetime) -> tuple[float, str] | None:
+        """% prévu à `at` si une charge est en cours (d'après le conseil de la session), sinon None."""
+        sess = session.open_session(self.con)
+        st = latest_state(self.con)
+        if not sess or not st or not st.plugged or st.soc is None:
+            return None
+        adv = json.loads(sess["advice"] or "{}")
+        target, eta = adv.get("target_soc"), adv.get("eta_target")
+        if not target or not eta:
+            return None
+        eta = datetime.fromisoformat(eta)
+        stop = at
+        if adv.get("unplug_by"):
+            stop = min(at, datetime.fromisoformat(adv["unplug_by"]))
+        if eta <= stop:
+            return float(target), f"en charge : {target:.0f} % prévus vers {eta.astimezone(self.tz):%H:%M}"
+        start = datetime.fromisoformat(sess["start_ts"])
+        span = (eta - start).total_seconds()
+        frac = max(0.0, min(1.0, (stop - start).total_seconds() / span)) if span > 0 else 0.0
+        soc = (sess["start_soc"] or st.soc) + (target - (sess["start_soc"] or st.soc)) * frac
+        return max(soc, st.soc), f"en charge : ≈ {soc:.0f} % à {stop.astimezone(self.tz):%H:%M}"
+
+    def _covered_by_charge(self, p) -> None:
+        """Le trajet manque de batterie, mais la charge en cours y pourvoit : pas d'alarme."""
+        if p.verdict not in ("charge_home", "stop", "charge_before"):
+            return
+        proj = self.projected_soc(datetime.fromisoformat(p.depart))
+        if proj and proj[0] >= p.soc_target:
+            p.verdict = "en_charge"
+            p.headline = f"Ça passe : {proj[1]}, il te faut {p.soc_target:.0f} %."
+
+    def upcoming_need(self, hours: float | None = None) -> Need | None:
+        hours = hours or self.cfg["charging"]["need_horizon_h"]
+        best = None
+        for t in self.upcoming_trip_list(hours):
+            if t.get("soc_needed") and (best is None or t["soc_needed"] > best.soc):
+                best = Need(float(t["soc_needed"]), datetime.fromisoformat(t["depart"]),
+                            f"{t['title']} ({t.get('distance_km', 0):.0f} km)")
+        return best
+
+    def set_soc(self, soc: float) -> VehicleState:
+        st = VehicleState(ts=datetime.now(timezone.utc).isoformat(timespec="seconds"), soc=soc)
+        store_state(self.con, st)
+        return st
+
+    def soc_now(self) -> tuple[float | None, VehicleState | None]:
+        st = latest_state(self.con)
+        return (st.soc if st else None), st
+
+    def observed_kwh_100(self) -> float | None:
+        if self.calibration is not None and self.calibration.usable:
+            return None  # le modèle calibré (base + froid + chaud) remplace la moyenne brute
+        return observed_consumption(self.con, self.profile.usable_kwh)
+
+    def car_place(self) -> Place | None:
+        st = latest_state(self.con)
+        if st and st.lat and st.lon:
+            return Place(st.lat, st.lon, "position de la voiture")
+        return None
+
+    def home_place(self) -> Place | None:
+        h = self.cfg["home"]
+        if h.get("lat") and h.get("lon"):
+            return Place(h["lat"], h["lon"], h.get("address") or "maison")
+        if not h.get("address"):
+            return None
+        # géocodée une fois par processus (appelée à chaque relevé, plan, préchauffage...)
+        if self._home is None or self._home[0] != h["address"]:
+            g = self.geocode_fn(h["address"])
+            place = Place(g[0], g[1], g[2]) if g else None
+            if place is None:
+                return None  # on retentera : panne réseau passagère
+            self._home = (h["address"], place)
+        return self._home[1]
+
+    def is_at_home(self) -> bool:
+        car, home = self.car_place(), self.home_place()
+        if not car or not home:
+            return bool(home) and not car  # pas de GPS : on suppose la maison
+        return haversine_km(car.lat, car.lon, home.lat, home.lon) < 0.3
+
+    def place(self, query: str | None) -> Place | None:
+        if not query or query in ("voiture", "car"):
+            return self.car_place() or self.home_place()
+        if query in ("maison", "home"):
+            return self.home_place()
+        g = self.geocode_fn(query)
+        return Place(g[0], g[1], g[2]) if g else None
+
+    # ---- planification ------------------------------------------------------
+    def plan(self, dest: str, depart: datetime | None = None, origin: str | None = None,
+             soc: float | None = None, round_trip: bool = False):
+        o = self.place(origin)
+        d = self.place(dest)
+        if not o or not d:
+            raise ValueError("adresse introuvable : " + (dest if not d else origin or "origine"))
+        depart = depart or datetime.now(self.tz) + timedelta(minutes=10)
+        if depart.tzinfo is None:
+            depart = depart.replace(tzinfo=self.tz)
+        stale = None
+        if soc is None:
+            soc, st = self.soc_now()
+            stale = self._stale_note(st)
+        p = plan_trip(self.con, self.profile, self.rules, o, d, depart.astimezone(self.tz), soc,
+                      self.cfg["planning"], self.route_fn, self.temp_fn, self.cfg["home"],
+                      at_home=(origin in (None, "maison", "home", "voiture") and self.is_at_home()),
+                      observed_kwh_100=self.observed_kwh_100(), round_trip=round_trip)
+        if stale:
+            p.advice.insert(0, stale)
+        return p
+
+    def _stale_note(self, st: VehicleState | None, max_h: float = 6) -> str | None:
+        """« % relevé il y a 14 h » : un plan bâti sur un vieux chiffre doit le dire."""
+        if not st or st.soc is None:
+            return None
+        ref = st.data_ts or st.ts
+        try:
+            t = datetime.fromisoformat(ref.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        h = (datetime.now(timezone.utc) - t).total_seconds() / 3600
+        if h <= max_h:
+            return None
+        return f"batterie relevée il y a {h:.0f} h ({st.soc:.0f} %) : le chiffre a pu changer"
+
+    def nearby(self, where: str | tuple[float, float], radius_km=15, soc_from=None, soc_to=80, mode="auto",
+               min_kw=0, limit=15):
+        if isinstance(where, tuple):
+            lat, lon = where
+        else:
+            p = self.place(where)
+            if not p:
+                raise ValueError("adresse introuvable")
+            lat, lon = p.lat, p.lon
+        if soc_from is None:
+            soc_from = self.soc_now()[0] or 20
+        req = ChargeRequest(*price_window(float(soc_from), float(soc_to)), datetime.now(self.tz), mode)
+        return near(self.con, lat, lon, radius_km, self.profile, self.rules, req, min_kw=min_kw, limit=limit,
+                    time_value_eur_h=self.cfg["planning"]["time_value_eur_h"])
+
+    # ---- alertes trajets ----------------------------------------------------
+    def agenda_plans(self):
+        """(trajet, plan) pour l'agenda ET les trajets déclarés dans la question de la semaine."""
+        return [(t, t["plan"]) for t in self.upcoming_trip_list(self.cfg["planning"]["horizon_h"]) if "plan" in t]
+
+    def check_agenda_and_alert(self) -> list[str]:
+        self.invalidate_trips()  # les alertes lisent toujours la liste fraîche
+        sent = []
+        url = self.cfg["api"].get("public_url")
+        for trip, p in self.agenda_plans():
+            if p.verdict in ("ok", "inconnu", "en_charge"):
+                continue
+            hours = (datetime.fromisoformat(p.depart) - datetime.now(self.tz)).total_seconds() / 3600
+            if hours > 36:
+                continue  # trop tôt : la première alerte part la veille
+            stage = "J-1" if hours > 12 else "H-12" if hours > 3 else "H-3"
+            key = f"trip:{trip['id']}:{p.verdict}:{stage}"
+            if not notify.once(self.con, key):
+                continue
+            prio = 3 if stage == "J-1" else 4 if stage == "H-12" else 5
+            title = f"{trip['title']} : {p.distance_km:.0f} km, départ {quand(datetime.fromisoformat(p.depart))}"
+            body = p.headline + ("\n" + "\n".join(p.advice) if p.advice else "")
+            notify.send(self.cfg["notify"], title, body, prio, ["electric_plug"], url, kind="trajet")
+            sent.append(title)
+        return sent
+
+    def weekly_tick(self):
+        return weekly.tick(self)
+
+    def reminders_tick(self, now: datetime | None = None):
+        from . import nudges
+        return notify.send_due(self.con, self.cfg["notify"], now=now, click=self.cfg["api"].get("public_url"),
+                               check=lambda cond, r: nudges.check(self, cond, r))
+
+    def evening_tick(self):
+        from . import nudges
+        return nudges.evening_tick(self)
+
+    def _check_vehicle_alerts(self, st: VehicleState) -> None:
+        n = self.cfg["notify"]
+        day = datetime.now(self.tz).date().isoformat()
+        if detect_stall(history(self.con, 2)):
+            if notify.once(self.con, f"stall:{st.ts[:13]}"):
+                notify.send(n, "Charge bloquée", f"Branchée mais ~0 kW depuis 20 min, batterie à {st.soc:.0f} %. "
+                            "Vérifie la borne, la charge programmée ou change de borne.", 5, ["warning"], kind="anomalie")
+        if st.soc is not None and st.soc < n["low_soc_pct"] and not st.plugged:
+            if notify.once(self.con, f"low:{day}"):
+                notify.send(n, f"Batterie à {st.soc:.0f} %", "Pense à brancher la voiture.", 4, ["battery"],
+                            kind="batterie_basse")
+
+    # ---- bornes -------------------------------------------------------------
+    def refresh_chargers(self, kinds=("statique", "dynamique", "tarifs")):
+        i = self.cfg["irve"]
+        rep = irve.refresh(self.con, self.cfg.data_dir, kinds, i.get("urls") or {}, i.get("datasets"))
+        bad = rep.get("statique")
+        if isinstance(bad, str) and notify.once(self.con, f"irve-static:{datetime.now(self.tz):%Y-%m-%d}"):
+            notify.send(self.cfg["notify"], "Base des bornes non mise à jour",
+                        f"Import de la nuit : {bad[:200]}. Les bornes d'hier restent en place.", 2, ["warning"],
+                        kind="systeme")
+        return rep
+
+    def checkin(self, id_station: str, status: str, observed_kw=None, price_seen=None, note=None,
+                source="moi", id_pdc: str | None = None):
+        self.con.execute("INSERT INTO checkin(id_station, ts, status, observed_kw, price_seen, note, source, id_pdc) "
+                         "VALUES(?,?,?,?,?,?,?,?)",
+                         (id_station, datetime.now(timezone.utc).isoformat(timespec="seconds"), status,
+                          observed_kw, price_seen, note, source, id_pdc))
+        self.con.commit()

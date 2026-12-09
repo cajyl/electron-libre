@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Rappel</title>
+<style>
+  :root {
+    --bg:#000000; --card:#17191d; --fg:#f5f6f7; --muted:#8c919a; --line:#2c2f36;
+    --accent:#4a74f0; --accent-soft:#1d2740; --ok:#2fd17a; --warn:#f2a93b; --radius:22px;
+    color-scheme: dark;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:17px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:calc(18px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); }
+  .card { background:var(--card); border-radius:var(--radius); padding:18px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .eyebrow { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  h1 { font-size:22px; line-height:1.25; margin:6px 0 10px; letter-spacing:-.01em; }
+  .body { color:var(--muted); white-space:pre-line; font-size:16px; }
+  h2 { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:26px 4px 10px; }
+  button { font:inherit; cursor:pointer; border:none; }
+  .primary { width:100%; background:var(--accent); color:#fff; font-weight:600; border-radius:14px; padding:15px 16px; }
+  .primary small { display:block; font-weight:400; opacity:.85; font-size:14px; margin-top:2px; }
+  .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .slot { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:14px; padding:13px 6px; font-weight:600; font-size:16px; }
+  .slot:active, .primary:active, .quiet:active { transform:scale(.98); }
+  .at { display:flex; gap:8px; margin-top:8px; }
+  .at input { flex:1; font:inherit; font-size:18px; padding:12px 14px; border-radius:14px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+  .at button { background:var(--accent-soft); color:var(--accent); font-weight:600; border-radius:14px; padding:0 18px; }
+  .quiet { width:100%; background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:14px; padding:13px; margin-top:10px; }
+  .done { text-align:center; padding:36px 18px; }
+  .done .tick { width:56px; height:56px; border-radius:50%; background:var(--ok); color:#00150a; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
+  .done p { margin:6px 0 0; color:var(--muted); }
+  .err { color:var(--warn); margin-top:12px; text-align:center; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section id="ask">
+    <div class="card">
+      <div class="eyebrow" id="kind">Rappel</div>
+      <h1 id="title">…</h1>
+      <div class="body" id="body"></div>
+    </div>
+
+    <div id="sessionBox" hidden>
+      <h2>Viens la débrancher</h2>
+      <button class="primary" id="atTarget"></button>
+    </div>
+
+    <h2 id="laterTitle">Rappelle-moi</h2>
+    <div class="grid">
+      <button class="slot" data-min="15">15 min</button>
+      <button class="slot" data-min="30">30 min</button>
+      <button class="slot" data-min="60">1 h</button>
+      <button class="slot" data-min="120">2 h</button>
+    </div>
+    <div class="at">
+      <input type="time" id="atTime" aria-label="À quelle heure">
+      <button id="atGo">À cette heure</button>
+    </div>
+
+    <button class="quiet" id="limit" hidden></button>
+    <button class="quiet" id="off"></button>
+    <div class="err" id="err" hidden></div>
+  </section>
+
+  <section id="ok" class="card done" hidden>
+    <div class="tick">✓</div>
+    <h1 id="okTitle">C'est noté</h1>
+    <p id="okText"></p>
+  </section>
+</main>
+<script>
+const qs = new URLSearchParams(location.search);
+const KEY = qs.get('key');
+let TOKEN = qs.get('token');
+try { if (TOKEN) localStorage.setItem('cp_token', TOKEN); else TOKEN = localStorage.getItem('cp_token'); } catch (e) {}
+if (qs.get('token')) { qs.delete('token'); history.replaceState(null, '', location.pathname + '?' + qs.toString()); }  // la clé ne reste pas dans l'adresse
+const H = TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {};
+const $ = id => document.getElementById(id);
+const call = (path, method = 'POST') => fetch(path, { method, headers: H })
+  .then(r => r.ok ? r.json() : r.json().then(j => Promise.reject(j.detail || r.status)));
+const hm = d => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const day = d => {
+  const x = new Date(d), now = new Date();
+  return x.toDateString() === now.toDateString() ? 'à ' + hm(d)
+    : x.toLocaleDateString('fr-FR', { weekday: 'long' }) + ' à ' + hm(d);
+};
+let ctx;
+
+function done(title, text) {
+  $('ask').hidden = true; $('ok').hidden = false;
+  $('okTitle').textContent = title; $('okText').textContent = text || '';
+}
+function fail(e) { $('err').hidden = false; $('err').textContent = 'Impossible : ' + e; }
+
+// « Rappelle-moi dans X » : pour une charge, c'est le rappel de débranchement ; sinon on reporte ce rappel
+function later(params) {
+  const path = ctx.kind === 'session'
+    ? `/api/session/remind?sid=${ctx.sid}&${params}`
+    : `/api/reminders/snooze?key=${encodeURIComponent(KEY)}&${params}`;
+  call(path).then(r => done('C\'est noté', 'Je te le rappelle ' + day(r.at) + '.')).catch(fail);
+}
+
+document.querySelectorAll('.slot').forEach(b => b.onclick = () => later('minutes=' + b.dataset.min));
+$('atGo').onclick = () => {
+  const v = $('atTime').value;
+  if (!v) return $('atTime').focus();
+  const [h, m] = v.split(':').map(Number);
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  if (d <= new Date()) d.setDate(d.getDate() + 1);
+  later('until=' + encodeURIComponent(d.toISOString()));
+};
+
+async function load() {
+  if (!KEY) return fail('lien incomplet');
+  try { ctx = await call('/api/reminders?key=' + encodeURIComponent(KEY), 'GET'); } catch (e) { return fail(e); }
+  $('title').textContent = ctx.title;
+  $('body').textContent = ctx.body;
+  const soon = new Date(); soon.setMinutes(soon.getMinutes() + 90 - soon.getMinutes() % 15);
+  $('atTime').value = soon.toTimeString().slice(0, 5);
+
+  if (ctx.kind === 'soir') {
+    $('kind').textContent = 'Rappel du soir';
+    $('off').textContent = 'Pas ce soir';
+    $('off').onclick = () => call('/api/reminders/off?key=' + encodeURIComponent(KEY))
+      .then(() => done('Pas ce soir', 'Je te laisse tranquille jusqu\'à demain soir.')).catch(fail);
+  } else if (ctx.kind === 'session') {
+    $('kind').textContent = 'Charge en cours';
+    $('laterTitle').textContent = 'Ou rappelle-moi dans';
+    if (!ctx.open) { done('Charge terminée', 'La voiture est déjà débranchée.'); return; }
+    if (ctx.eta_target) {
+      $('sessionBox').hidden = false;
+      $('atTarget').innerHTML = `Quand elle sera à ${ctx.target_soc} %<small>vers ${hm(ctx.eta_target)}`
+        + (ctx.unplug_by ? `, avant ${hm(ctx.unplug_by)} au plus tard` : '') + '</small>';
+      $('atTarget').onclick = () => call(`/api/session/remind?sid=${ctx.sid}&at=target`)
+        .then(r => done('C\'est noté', 'Je te préviens ' + day(r.at) + ', quand elle sera chargée.')).catch(fail);
+    }
+    if (ctx.can_limit && ctx.target_soc && ctx.target_soc < 100) {
+      $('limit').hidden = false;
+      $('limit').textContent = `Arrêter la voiture d'elle-même à ${ctx.target_soc} %`;
+      $('limit').onclick = () => call('/api/vehicle/limit?soc=' + ctx.target_soc)
+        .then(r => { $('limit').textContent = `Limite réglée à ${r.limit} % ✓`; $('limit').disabled = true; }).catch(fail);
+    }
+    $('off').textContent = 'Non merci';
+    $('off').onclick = () => call(`/api/session/remind?sid=${ctx.sid}&off=1`)
+      .then(() => done('Pas de rappel', 'Les heures limites (frais, fermeture) restent surveillées.')).catch(fail);
+  } else {
+    $('off').textContent = 'Annuler ce rappel';
+    $('off').onclick = () => call('/api/reminders/off?key=' + encodeURIComponent(KEY)).then(() => done('Annulé')).catch(fail);
+  }
+}
+load();
+</script>
+</body>
+</html>

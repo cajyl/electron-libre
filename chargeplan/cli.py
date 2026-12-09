@@ -1,0 +1,388 @@
+"""Ligne de commande : `chargeplan --help`."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import json
+import logging
+import os
+import sys
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+
+from .config import load_config
+
+log = logging.getLogger("chargeplan")
+
+
+class _RedactQuery(logging.Filter):
+    """Journal des requêtes : la clé (`token=`, photos de la voiture) et les signatures des boutons masquées."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) >= 3 and isinstance(record.args[2], str):
+            import re
+            path = re.sub(r"((?:token|sig)=)[^&\s]+", r"\1…", record.args[2])
+            record.args = record.args[:2] + (path,) + record.args[3:]
+        return True
+
+
+def _svc(args):
+    from .service import Service
+    return Service(load_config(args.config))
+
+
+def _print_station(e: dict, i: int | None = None) -> None:
+    r = e["reliability"]
+    head = f"{i}. " if i is not None else ""
+    where = f"km {e['along_km']}" if "along_km" in e else f"{e.get('distance_km', '?')} km"
+    price = (f"{e['eur']:.2f} € ({e['eur_kwh']:.3f} €/kWh)".replace(".", ",")
+             if e["eur"] is not None else "prix inconnu")
+    kw = f"{e['observed_kw']} kW constatés" if e["observed_kw"] else f"{e['announced_kw']:g} kW"
+    print(f"{head}{e['name']} [{e['enseigne'] or e['operator']}] {where}")
+    print(f"   {e['mode']} {kw}, {e['minutes']} min de {e['soc_from']:.0f} à {e['soc_to']:.0f} %, {price}")
+    print(f"   fiabilité {r['score']}/100 ({r['label']}) : {'; '.join(r['reasons'][:3])}")
+    for n in e["price"]["notes"]:
+        print(f"   ! {n}")
+
+
+def main(argv=None):
+    os.umask(0o077)  # tout ce que le serveur crée (base, clés, sauvegardes, photos) n'est lisible que par lui
+    ap = argparse.ArgumentParser(prog="chargeplan", description="Anticiper la recharge de ta voiture électrique.")
+    ap.add_argument("-c", "--config", default=None, help="fichier de config (défaut : config.yaml ou $CHARGEPLAN_CONFIG)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("renault-login", help="connexion My Renault (code par e-mail ; le mot de passe n'est pas stocké)")
+    p = sub.add_parser("doctor", help="vérifie tout pour de vrai : base, services, voiture, agenda, notifications")
+    p.add_argument("--poll", action="store_true", help="interroge aussi la voiture (relevé réel)")
+    p.add_argument("--notif", action="store_true", help="envoie une notification d'essai")
+    sub.add_parser("poll", help="relève l'état de la voiture maintenant")
+    p = sub.add_parser("set-soc", help="saisie manuelle du %% de batterie")
+    p.add_argument("soc", type=float)
+    sub.add_parser("status", help="état de la voiture et conso mesurée")
+
+    sub.add_parser("sources", help="affiche les URLs IRVE résolues via data.gouv.fr")
+    p = sub.add_parser("import", help="importe la base IRVE (téléchargement ou fichier local)")
+    p.add_argument("kind", choices=["statique", "dynamique", "tarifs", "all"])
+    p.add_argument("--file", type=Path, help="fichier CSV local au lieu du téléchargement")
+
+    p = sub.add_parser("near", help="bornes classées autour d'un lieu, pour ta voiture")
+    p.add_argument("where", nargs="?", default="voiture", help="adresse, 'lat,lon', 'voiture' ou 'maison'")
+    p.add_argument("--radius", type=float, default=15)
+    p.add_argument("--from", dest="soc_from", type=float)
+    p.add_argument("--to", dest="soc_to", type=float, default=80)
+    p.add_argument("--mode", choices=["auto", "dc", "ac"], default="auto")
+    p.add_argument("--min-kw", type=float, default=0)
+    p.add_argument("-n", type=int, default=8)
+
+    p = sub.add_parser("plan", help="planifie un trajet")
+    p.add_argument("to")
+    p.add_argument("--origin", help="adresse de départ (défaut : position de la voiture, sinon maison)")
+    p.add_argument("--depart", help="date/heure de départ, ex. 2026-12-05T19:00")
+    p.add_argument("--soc", type=float, help="forcer le %% de batterie au départ")
+    p.add_argument("--json", action="store_true")
+
+    sub.add_parser("trips", help="trajets à venir lus dans l'agenda, avec leur plan")
+    sub.add_parser("check", help="contrôle agenda + envoi des alertes (ce que fait le service en continu)")
+
+    p = sub.add_parser("checkin", help="retour terrain sur une station")
+    p.add_argument("id_station")
+    p.add_argument("status", choices=["ok", "ko", "degrade", "absent"])
+    p.add_argument("--kw", type=float)
+    p.add_argument("--note")
+
+    sub.add_parser("session", help="session de charge en cours : objectif, heure limite, rappels")
+    p = sub.add_parser("limit", help="règle la limite de charge de la voiture (Renault)")
+    p.add_argument("soc", type=float)
+    p = sub.add_parser("advise", help="conseil de charge pour une borne, sans session (simulation)")
+    p.add_argument("id_station", help="identifiant IRVE de la station, ou MAISON")
+    p.add_argument("--soc", type=float, required=True)
+    p.add_argument("--at", help="heure de branchement, ex. 2026-12-06T22:00")
+    p.add_argument("--kw", type=float, help="puissance constatée")
+
+    p = sub.add_parser("place", help="enregistre un lieu nommé (« le chalet », « chez Camille »)")
+    p.add_argument("name")
+    p.add_argument("address")
+    p.add_argument("--alias", action="append", default=[])
+    p = sub.add_parser("trip", help="déclare un trajet hors agenda")
+    p.add_argument("where", help="lieu nommé, adresse ou lat,lon")
+    p.add_argument("day", help="AAAA-MM-JJ")
+    p.add_argument("--slot", choices=["matin", "midi", "après-midi", "soir"], default="matin")
+    p.add_argument("--aller-retour", dest="round_trip", action="store_true")
+    p = sub.add_parser("week", help="question de la semaine")
+    p.add_argument("action", choices=["ask", "show", "none"], nargs="?", default="show")
+
+    p = sub.add_parser("depart", help="« je pars à 8h10 » : programme le préchauffage")
+    p.add_argument("at", help="HH:MM ou date ISO")
+    p.add_argument("--title")
+    sub.add_parser("preheat", help="lance le chauffage / la clim maintenant")
+    p = sub.add_parser("pair", help="relie un iPhone : affiche un QR code à usage unique (10 min)")
+    p.add_argument("--server", help="adresse du serveur vue par l'iPhone (par défaut api.public_url)")
+    sub.add_parser("devices", help="les appareils reliés")
+    p = sub.add_parser("device-key", help="crée la clé d'un appareil sans appareil photo (l'appli de la voiture)")
+    p.add_argument("name", help="son nom, ex. « Voiture »")
+    p = sub.add_parser("key", help="affiche la clé principale du serveur (à coller une fois dans l'appli web)")
+    p.add_argument("--new", action="store_true", help="en crée une nouvelle (l'ancienne ne marche plus)")
+    p = sub.add_parser("unpair", help="retire un appareil (sa clé ne marche plus)")
+    p.add_argument("id", type=int)
+    sub.add_parser("stats", help="conso réelle par température et type de route")
+    p = sub.add_parser("bilan", help="bilan mensuel")
+    p.add_argument("month", nargs="?", help="AAAA-MM (défaut : mois en cours)")
+    p = sub.add_parser("tarif", help="ton tarif pour une borne (prioritaire sur tout)")
+    p.add_argument("id_station")
+    p.add_argument("--kwh", type=float)
+    p.add_argument("--min", dest="eur_min", type=float, help="prix à la minute")
+    p.add_argument("--de", dest="time_from", help="minute facturée à partir de HH:MM")
+    p.add_argument("--a", dest="time_to", help="jusqu'à HH:MM")
+    p.add_argument("--occupation", type=float, help="frais d'occupation €/min après la charge")
+    p.add_argument("--occ-de", dest="idle_from")
+    p.add_argument("--occ-a", dest="idle_to")
+
+    p = sub.add_parser("serve", help="API + carte + tâches de fond")
+    p.add_argument("--no-jobs", action="store_true")
+
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # les requêtes sortantes ne vont pas au journal : leurs adresses portent des secrets (adresse iCal privée)
+    # et des positions (météo à la voiture) ; seules les erreurs restent
+    for noisy in ("httpx", "httpcore", "aiohttp.client"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").addFilter(_RedactQuery())
+
+    if args.cmd == "renault-login":
+        svc = _svc(args)
+        prov = svc.provider()
+        if not hasattr(prov, "login"):
+            raise SystemExit("vehicle.provider n'est pas « renault » dans la config")
+        email = input("Email My Renault : ")
+        pwd = getpass.getpass("Mot de passe (non stocké) : ")
+
+        def choose(emails):
+            for i, e in enumerate(emails, 1):
+                print(f"  {i}. {e.obfuscated}")
+            k = input("Adresse qui doit recevoir le code [1] : ").strip() or "1"
+            return emails[int(k) - 1].id
+
+        def ask(attempt):
+            if attempt == 0:
+                print("My Renault envoie un code de vérification par e-mail.")
+            return input("Code reçu : " if attempt == 0 else "Code refusé, réessaie : ")
+
+        info = asyncio.run(prov.login(email, pwd, ask_code=ask, choose_email=choose))
+        print(f"OK : {info.get('model') or 'véhicule'} ({info.get('model_code') or '?'}), VIN {info['vin'][:6]}…, "
+              "jeton enregistré. Appareil mémorisé : pas de nouveau code avant ~30 jours.")
+        if info.get("model_code") and info["model_code"] != "XCB1SE":
+            print("Attention : ce n'est pas un Scénic E-Tech (XCB1SE), vérifie vehicle.profile.")
+    elif args.cmd == "doctor":
+        from . import doctor
+        marks = {"ok": "✔", "attention": "!", "erreur": "✘"}
+        res = doctor.run(_svc(args), poll=args.poll, send_test=args.notif)
+        for state, topic, detail in res:
+            print(f"{marks[state]} {topic} : {detail}")
+        bad = sum(1 for r in res if r[0] == "erreur")
+        print(f"\n{bad} erreur(s), {sum(1 for r in res if r[0] == 'attention')} point(s) d'attention.")
+        raise SystemExit(1 if bad else 0)
+    elif args.cmd == "poll":
+        svc = _svc(args)
+        st = asyncio.run(svc.poll_vehicle())
+        print(json.dumps(asdict(st), indent=2, ensure_ascii=False) if st else "aucune donnée")
+    elif args.cmd == "set-soc":
+        print(asdict(_svc(args).set_soc(args.soc)))
+    elif args.cmd == "status":
+        svc = _svc(args)
+        soc, st = svc.soc_now()
+        obs = svc.observed_kwh_100()
+        from .energy import fr, quand
+        when = quand(datetime.fromisoformat(st.ts).astimezone(svc.tz), date=True) if st else "jamais"
+        print(f"{svc.profile.name} : {fr(soc, 0) if soc is not None else '?'} % (relevé {when})")
+        print(f"conso de référence {fr(svc.profile.consumption.reference_kwh_100)} kWh/100, mesurée : "
+              f"{fr(obs) if obs else 'pas encore assez de données'}")
+    elif args.cmd == "sources":
+        from .irve import resolve_sources
+        cfg = load_config(args.config)
+        print(json.dumps(resolve_sources(cfg["irve"].get("datasets")), indent=2))
+    elif args.cmd == "import":
+        svc = _svc(args)
+        kinds = ("statique", "dynamique", "tarifs") if args.kind == "all" else (args.kind,)
+        if args.file:
+            from . import irve
+            fn = {"statique": irve.import_static, "dynamique": irve.import_dynamic, "tarifs": irve.import_tariffs}
+            print(fn[kinds[0]](svc.con, args.file))
+        else:
+            print(json.dumps(svc.refresh_chargers(kinds), indent=2, ensure_ascii=False, default=str))
+    elif args.cmd == "near":
+        svc = _svc(args)
+        where = args.where
+        if "," in where:
+            try:
+                where = tuple(map(float, where.split(",")))
+            except ValueError:
+                pass
+        res = svc.nearby(where, args.radius, args.soc_from, args.soc_to, args.mode, args.min_kw, args.n)
+        for i, e in enumerate(res, 1):
+            _print_station(e, i)
+        if not res:
+            print("Aucune borne compatible et fiable dans ce rayon.")
+    elif args.cmd == "plan":
+        svc = _svc(args)
+        p = svc.plan(args.to, datetime.fromisoformat(args.depart) if args.depart else None, args.origin, args.soc)
+        if args.json:
+            print(json.dumps(p.to_dict(), indent=2, ensure_ascii=False, default=str))
+        else:
+            print(p.headline)
+            print(f"{p.origin} -> {p.destination} : {p.distance_km} km, {p.duration_min:.0f} min, départ {p.depart}")
+            for line in p.energy.explanation + p.advice:
+                print("  - " + line)
+            for i, e in enumerate(p.stops or p.nearby_now, 1):
+                _print_station(e, i)
+    elif args.cmd == "trips":
+        svc = _svc(args)
+        from .energy import quand
+        trips = svc.agenda_plans()
+        for t, p in trips:
+            print(f"{quand(datetime.fromisoformat(p.depart), date=True)} {t['title']} ({t.get('address') or t['where']}) : "
+                  f"{p.headline}")
+        if not trips:
+            print("aucun trajet avec un lieu dans l'agenda ni dans les trajets déclarés")
+    elif args.cmd == "check":
+        print(_svc(args).check_agenda_and_alert() or "rien à signaler")
+    elif args.cmd == "checkin":
+        _svc(args).checkin(args.id_station, args.status, args.kw, None, args.note)
+        print("noté")
+    elif args.cmd == "session":
+        from . import session as sess_mod
+        cur = sess_mod.current(_svc(args))
+        print(json.dumps(cur, indent=2, ensure_ascii=False, default=str) if cur else "aucune session en cours")
+    elif args.cmd == "limit":
+        print(f"limite réglée à {asyncio.run(_svc(args).set_limit(args.soc))} %")
+    elif args.cmd == "advise":
+        from .optimize import summary_fr
+        from .session import _station_row, compute_advice
+        from .vehicle import VehicleState
+        svc = _svc(args)
+        st_row = _station_row(svc, args.id_station)
+        if not st_row:
+            raise SystemExit("station inconnue")
+        at = datetime.fromisoformat(args.at).replace(tzinfo=svc.tz) if args.at else datetime.now(svc.tz)
+        adv = compute_advice(svc, st_row, VehicleState(ts=at.isoformat(), soc=args.soc), at, args.kw)
+        print(*summary_fr(adv, st_row["name"]), sep="\n")
+    elif args.cmd == "place":
+        from . import weekly
+        print(weekly.save_place(_svc(args), args.name, args.address, aliases=args.alias))
+    elif args.cmd == "trip":
+        from . import weekly
+        print(weekly.add_trip(_svc(args), args.where, args.day, args.slot, args.round_trip))
+    elif args.cmd == "week":
+        from . import weekly
+        svc = _svc(args)
+        if args.action == "ask":
+            weekly.ask(svc, datetime.now(svc.tz))
+        elif args.action == "none":
+            weekly.answer_none(svc)
+        v = weekly.week_view(svc)
+        for t in v["trips"]:
+            p = t.get("plan")
+            print(f"{t['depart'][:16]} {t['title']} ({t['source']}) : {p.headline if p else '?'}")
+        for h in v["habits"]:
+            print(f"habitude : le {h['day']}, {h['place']} ({h['times']} fois)")
+    elif args.cmd == "depart":
+        from . import comfort
+        svc = _svc(args)
+        when = comfort.next_occurrence(svc, args.at) if len(args.at) <= 5 else datetime.fromisoformat(args.at)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=svc.tz)
+        print(comfort.add_departure(svc, when, args.title))
+        for a in comfort.upcoming(svc)[:3]:
+            print(f"  {a['status']} {a['due_ts']} {a['payload'].get('why', '')}")
+    elif args.cmd == "pair":
+        from . import devices
+        svc = _svc(args)
+        server = args.server or (svc.cfg["api"].get("public_url") or "").split("?")[0]
+        if not server:
+            print("Indique l'adresse du serveur vue par l'iPhone : chargeplan pair --server https://...")
+            return
+        code, expires = devices.new_pairing(svc.con)
+        url = devices.pair_url(server, code)
+        devices.qr_terminal(url)
+        print(f"Vise ce code avec l'appareil photo de l'iPhone (valable jusqu'à {expires.astimezone():%H:%M}).")
+    elif args.cmd == "devices":
+        from . import devices
+        for d in devices.listing(_svc(args).con):
+            print(f"{d['id']:3d}  {d['name']}  relié le {d['created_ts'][:10]}, vu le {(d['last_seen_ts'] or '')[:16]}")
+    elif args.cmd == "device-key":
+        from . import devices
+        key = devices.add(_svc(args).con, args.name)
+        print(key)
+        print("Clé affichée une seule fois : mets-la dans l'appli de cet appareil. Elle se retire avec "
+              "`chargeplan unpair`.", file=sys.stderr)
+    elif args.cmd == "key":
+        from . import security
+        cfg = _svc(args).cfg
+        if args.new and cfg["api"].get("token") and not (cfg.data_dir / security.TOKEN_FILE).exists():
+            raise SystemExit("ta clé vient de CHARGEPLAN_API_TOKEN ou de config.yaml : change-la là-bas")
+        key = security.new_api_token(cfg) if args.new else security.ensure_api_token(cfg)
+        print(key)
+        print("Clé principale : ne la donne à aucun appareil (relie-les par QR code). "
+              + ("Redémarre le serveur pour qu'il la prenne." if args.new else ""), file=sys.stderr)
+    elif args.cmd == "unpair":
+        from . import devices
+        print("retiré" if devices.revoke(_svc(args).con, args.id) else "inconnu ou déjà retiré")
+    elif args.cmd == "preheat":
+        from . import comfort
+        print(asyncio.run(comfort.start_now(_svc(args))))
+    elif args.cmd == "stats":
+        from . import stats
+        svc = _svc(args)
+        stats.extract_drives(svc.con, svc.profile.usable_kwh, svc.temp_fn)
+        t = stats.totals(svc.con)
+        from .energy import fr
+        print(f"{t['km']} km, {fr(t['kwh_100']) if t['kwh_100'] else '?'} kWh/100 km sur {t['drives']} trajets")
+        for b in stats.by_temperature(svc.con):
+            if b["km"]:
+                print(f"  {b['label']:>12} : {b['kwh_100'] or '?'} kWh/100 ({b['km']} km)")
+        for b in stats.by_road(svc.con):
+            if b["km"]:
+                print(f"  {b['label']:>12} : {b['kwh_100'] or '?'} kWh/100 ({b['km']} km)")
+        print(svc.apply_calibration().note)
+    elif args.cmd == "bilan":
+        from . import monthly
+        svc = _svc(args)
+        now = datetime.now(svc.tz)
+        y, m = map(int, args.month.split("-")) if args.month else (now.year, now.month)
+        r = monthly.report(svc, y, m)
+        print(f"Bilan de {r['label']}\n" + monthly.summary_text(r))
+        for b in r["bad"]:
+            print("  - " + b["what"])
+        for g in r["good"]:
+            print("  + " + g)
+    elif args.cmd == "tarif":
+        from .api import TariffIn, tariff_rule
+        svc = _svc(args)
+        t = TariffIn(eur_kwh=args.kwh, eur_min=args.eur_min, time_from=args.time_from, time_to=args.time_to,
+                     idle_eur_min=args.occupation, idle_from=args.idle_from, idle_to=args.idle_to)
+        svc.save_my_tariff(args.id_station, tariff_rule(t))
+        print("tarif enregistré")
+    elif args.cmd == "serve":
+        import uvicorn
+
+        from .api import create_app
+        from . import security
+        svc = _svc(args)
+        a = svc.cfg["api"]
+        security.tighten_data_dir(svc.cfg.data_dir)
+        host = a["host"]
+        if a.get("local_without_key") and not a.get("token") and not security.is_loopback_bind(host):
+            # sans clé, le serveur ne doit pas écouter le réseau : seulement cette machine
+            log.warning("mode « cette machine sans clé » : écoute sur 127.0.0.1 au lieu de %s", host)
+            host = "127.0.0.1"
+        # connexions simultanées bornées : un client qui ouvre des centaines de connexions n'écroule pas le serveur
+        uvicorn.run(create_app(svc, with_jobs=not args.no_jobs), host=host, port=int(a["port"]),
+                    limit_concurrency=100, timeout_keep_alive=10, server_header=False)
+
+
+if __name__ == "__main__":
+    main()

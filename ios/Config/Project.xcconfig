@@ -1,0 +1,5 @@
+// Réglages communs. L'équipe de signature est propre à chaque poste : voir Signing.local.xcconfig.example.
+// Identifiant de base de l'appli (les widgets, la montre, le groupe d'applis et le trousseau en dérivent).
+// Pour signer avec ta propre équipe Apple, remplace-le dans Signing.local.xcconfig.
+EL_BUNDLE_ID = com.cajyl.electronlibre
+#include? "Signing.local.xcconfig"

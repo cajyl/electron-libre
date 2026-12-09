@@ -1,0 +1,81 @@
+# Profil véhicule : Renault Scénic E-Tech électrique, batterie 87 kWh (génération 2024-2026 ;
+# le millésime 2027 passe à 89 kWh et 15 à 80 % en 28 min, autre profil).
+# Recalé le 6/12/2026 sur les essais publiés (sources ci-dessous). La conso de base se recale
+# ensuite toute seule sur tes trajets (`chargeplan stats`).
+
+id: renault_scenic_etech_87
+name: Renault Scénic E-Tech 87 kWh
+usable_kwh: 87   # utiles (brut 90 à 92 kWh selon les sources)
+
+connectors:
+  ac: type_2
+  dc: combo_ccs
+
+# Chargeur embarqué AC : 7,4 kW de série sur les voitures commandées avant juin 2025, 11 kW de série
+# ensuite, 22 kW en option dans les deux cas (ev-database fiches 2069 et 3219, Que Choisir).
+# Le Scénic d'Augustin a le chargeur 7,4 kW. `vehicle.ac_effective_kw` dans la config fixe la valeur de ta voiture.
+ac_max_kw: 11
+# Charge rapide DC : 150 kW annoncés, 142 à 144 kW mesurés.
+dc_max_kw: 150
+
+# Courbe de charge DC, puissance côté borne (kW) selon le % de batterie, batterie chaude.
+# Mesures ADAC (InsideEVs.de, 24/02/2025), Automobile Propre (Supertest, 12/05/2024), L'argus (01/06/2024) :
+# pic ~142 kW sous 20 %, ~130 kW jusqu'à 43 %, palier ~90 kW de 43 à 62 %, 56 kW à 80 %,
+# 80 à 100 % en ~60 min. Le modèle donne 40 min de 10 à 80 % (mesuré : 38 à 40) et 38 min de
+# 15 à 80 % (Renault : 37).
+dc_curve:
+  - [0, 115]
+  - [5, 132]
+  - [12, 142]
+  - [20, 133]
+  - [43, 128]
+  - [46, 95]
+  - [62, 88]
+  - [70, 70]
+  - [80, 56]
+  - [85, 38]
+  - [90, 24]
+  - [95, 14]
+  - [100, 7]
+
+# Bornes DC lentes (30 kW et moins) : courbe MESURÉE le 7/12/2026 sur une borne de rue IZIVIA (24 kW DC, Lyon),
+# 0 °C dehors, batterie non préchauffée, côté borne : 22,5 kW de 57 à 80 % (la borne limite), puis
+# 15,8 kW de 80 à 90 %, 15 kW jusqu'à 99 %, 13 kW pour le dernier point ; affichage 100 % à 3 h 36
+# par point en moyenne de 80 à 100 %. La courbe haute puissance (56 kW à 80 %, 7 kW à 100 %) ne
+# vaut pas ici : la voiture coupe à 80 % puis tient un palier, sans fin de charge qui traîne.
+# Une seule mesure, par temps froid : à refaire l'été.
+dc_slow_max_charger_kw: 30
+dc_curve_slow:
+  - [0, 150]
+  - [80, 150]
+  - [80.5, 15.8]
+  - [90, 15.5]
+  - [95, 15.1]
+  - [99, 14.8]
+  - [100, 12.9]
+
+# Rendement réseau -> batterie (pertes de charge).
+charge_efficiency_ac: 0.90
+charge_efficiency_dc: 0.95   # 64,1 kWh facturés pour 61 kWh entrés de 10 à 80 % (Automobile Propre)
+
+# Batterie froide sans préconditionnement : batterie à 5 °C après 24 h dehors, pic ~91 kW et
+# 10 à 80 % en 45 min (Automobile Propre). Le modèle plafonne la courbe : 47 min.
+cold_battery_dc_max_kw: 91
+cold_battery_dc_factor: 0.6  # utilisé seulement si le plafond n'est pas renseigné
+
+consumption:
+  # Conso de référence en usage mixte, temps doux (kWh/100 km). 18,5 = relevé du conducteur
+  # (Automobile Propre : 18,1 en mixte à 13 °C).
+  reference_kwh_100: 18.5
+  # Surconsommation sur autoroute par rapport au mixte : 26,2 kWh/100 à 130 km/h stabilisés et 22,1 à
+  # 110 km/h (Automobile Propre, jantes de 19 pouces, ~15 °C), soit x1,42 et x1,19. 1,35 = autoroutes
+  # françaises, en majorité à 130.
+  highway_factor: 1.35
+  # Pénalité par degré sous `mild_temp_c` (chauffage, batterie froide, air dense).
+  # ev-database : +29 % à -10 °C par rapport à 23 °C (110 km/h, chauffage).
+  cold_penalty_per_deg: 0.015
+  mild_temp_c: 15
+  cold_penalty_max: 0.35
+  # Clim en été : pénalité par degré au-dessus de `hot_temp_c` (recalibrée sur tes trajets).
+  hot_temp_c: 25
+  hot_penalty_per_deg: 0.01

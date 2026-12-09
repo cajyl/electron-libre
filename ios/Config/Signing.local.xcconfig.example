@@ -1,0 +1,4 @@
+// Copier en Signing.local.xcconfig (jamais versionné) et mettre l'identifiant de ton équipe Apple.
+DEVELOPMENT_TEAM = XXXXXXXXXX
+// Avec ta propre équipe, prends un identifiant à toi (il doit être unique chez Apple) :
+// EL_BUNDLE_ID = com.exemple.electronlibre

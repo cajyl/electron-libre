@@ -1,0 +1,25 @@
+# Tes bornes habituelles et leur vrai tarif. Prioritaire sur tout le reste.
+# `match` : expressions régulières sur id_station, name, operator, enseigne, address.
+# Astuce : `chargeplan near voiture -n 3` donne l'id_station de la borne où tu es.
+#
+# windows : créneaux horaires qui remplacent le prix de base (eur_kwh et/ou eur_min).
+#           `after_min: 120` = ne s'applique qu'après 2 h de session.
+# idle    : frais d'occupation une fois la charge finie (eur_min), éventuellement par créneau.
+
+networks:
+  # Exemple : borne habituelle, kWh fixe, temps facturé seulement en journée.
+  # À compléter avec ce qui est affiché sur la borne ou dans son appli.
+  - match: { name: "NOM DE TA BORNE" }
+    label: "Ma borne de nuit"
+    ac: { eur_kwh: 0.30 }
+    windows:
+      - { from: "08:00", to: "20:00", eur_min: 0.0167 }
+    idle:
+      - { from: "08:00", to: "20:00", eur_min: 0.10 }
+    note: "relevé sur place le JJ/MM"
+
+  # Exemple : pénalité après 4 h, gratuite la nuit (structure courante sur les bornes de voirie)
+  # - match: { operator: "MonSyndicat" }
+  #   ac: { eur_kwh: 0.38 }
+  #   windows:
+  #     - { from: "08:00", to: "23:00", eur_min: 0.0667, after_min: 240 }

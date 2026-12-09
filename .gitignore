@@ -1,0 +1,41 @@
+/data/
+config.yaml
+osrm/
+ntfy/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.env
+.env.*
+!.env.example
+*.sqlite.gz
+api_token
+tailscale/
+.venv/
+.ruff_cache/
+
+.DS_Store
+mes_prix.yaml
+.claude/settings.local.json
+*.sqlite
+*.sqlite-*
+renault.json
+
+# iOS : projet généré par xcodegen, réglages locaux, compilation
+ios/ElectronLibre.xcodeproj/
+ios/Config/Signing.local.xcconfig
+ios/build/
+*.xcuserstate
+xcuserdata/
+
+# iOS : Info.plist générés par xcodegen
+ios/Config/Generated/
+
+# Android : réglages du poste (SDK, serveur et clé), compilation
+android/local.properties
+android/electron.properties
+android/.gradle/
+android/.kotlin/
+android/build/
+android/automotive/build/

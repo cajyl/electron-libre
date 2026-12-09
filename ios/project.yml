@@ -1,0 +1,137 @@
+# Électron libre pour iPhone. ElectronLibre.xcodeproj est généré : `cd ios && xcodegen generate`.
+# L'appli ne fait qu'afficher et commander : ton serveur reste le cerveau, par l'API v1 (docs/API.md).
+name: ElectronLibre
+
+options:
+  bundleIdPrefix: com.cajyl
+  developmentLanguage: fr
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "18.0"
+    # L'Apple Watch Ultra de 1re génération s'arrête à watchOS 26 : ne pas monter au-delà (comme Coulée).
+    watchOS: "11.0"
+
+configFiles:
+  Debug: Config/Project.xcconfig
+  Release: Config/Project.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.2"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+targets:
+  ElectronLibre:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      - Assets.xcassets
+    dependencies:
+      - target: ElectronLibreWidgets
+      - target: ElectronLibreWatch
+    info:
+      path: Config/Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: Électron
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        # le QR code du serveur ouvre l'appli depuis l'appareil photo (electronlibre://pair?s=...&c=...)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(EL_BUNDLE_ID).pair
+            CFBundleURLSchemes: [electronlibre]
+        NSCameraUsageDescription: "Pour lire le QR code de ton serveur et relier cet iPhone."
+        NSFaceIDUsageDescription: "Pour verrouiller Électron libre : l'appli lance la clim et fait klaxonner la voiture."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIUserInterfaceStyle: Dark
+        ITSAppUsesNonExemptEncryption: false
+        # L'activité en direct de la charge (écran verrouillé, Dynamic Island, CarPlay sur iOS 26)
+        NSSupportsLiveActivities: true
+        ELKeychainGroup: $(AppIdentifierPrefix)$(EL_BUNDLE_ID)
+        ELAppGroup: group.$(EL_BUNDLE_ID)
+        # Le serveur de développement sur le Mac (http://localhost:8080) ; en vrai, HTTPS par Tailscale
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+
+  ElectronLibreWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - Shared
+    info:
+      path: Config/Generated/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: Électron libre
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        ELKeychainGroup: $(AppIdentifierPrefix)$(EL_BUNDLE_ID)
+        ELAppGroup: group.$(EL_BUNDLE_ID)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID).widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/Widgets.entitlements
+
+  # La montre n'est pas sur Tailscale : elle reçoit la voiture par l'iPhone (WatchConnectivity) et lui confie ses
+  # commandes. Ses complications affichent le dernier résumé reçu.
+  ElectronLibreWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+      - Shared
+      - Assets.xcassets
+    dependencies:
+      - target: ElectronLibreWatchWidgets
+    info:
+      path: Config/Generated/Watch-Info.plist
+      properties:
+        CFBundleDisplayName: Électron
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        ELAppGroup: group.$(EL_BUNDLE_ID)
+        WKCompanionAppBundleIdentifier: $(EL_BUNDLE_ID)
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID).watchkitapp
+        CODE_SIGN_ENTITLEMENTS: Config/Watch.entitlements
+
+  ElectronLibreWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - WatchWidgets
+      - Widgets/BatteryWidget.swift
+      - Shared
+    info:
+      path: Config/Generated/WatchWidgets-Info.plist
+      properties:
+        CFBundleDisplayName: Électron
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        ELAppGroup: group.$(EL_BUNDLE_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID).watchkitapp.widgets
+        CODE_SIGN_ENTITLEMENTS: Config/Watch.entitlements

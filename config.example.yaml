@@ -1,0 +1,106 @@
+# Copie ce fichier en config.yaml et adapte-le.
+# Les secrets peuvent aussi passer par variables d'environnement :
+# CHARGEPLAN_ICAL_URL, CHARGEPLAN_NTFY_TOPIC, CHARGEPLAN_NTFY_TOKEN, CHARGEPLAN_API_TOKEN
+
+data_dir: /data            # base SQLite, jeton Renault, fichiers IRVE téléchargés
+timezone: Europe/Paris
+
+vehicle:
+  profile: profiles/renault_scenic_etech_87.yaml
+  provider: renault         # renault | manual (saisie du % à la main)
+  # Puissance AC maximale de ta voiture (chargeur embarqué). Scénic : 7,4 kW de série avant juin 2025, 11 kW
+  # ensuite, 22 kW en option. Attention : une charge à 22 kW dans l'historique peut venir d'une petite borne DC.
+  ac_effective_kw: 7.4
+  renault:
+    locale: fr_FR
+    vin: null               # null = premier véhicule du compte
+  poll_minutes: 30          # relevé normal
+  poll_minutes_charging: 10 # relevé quand la voiture est branchée (détection de charge bloquée)
+
+home:
+  address: "1 rue de l'Exemple, 75001 Paris"   # ou lat/lon
+  lat: null
+  lon: null
+  charger_kw: null          # null tant que tu ne charges pas à la maison : rien d'autre à régler
+  charge_limit_pct: 80
+  # Ton contrat d'électricité, pour optimiser la charge à la maison (exemple : heures creuses)
+  # tariff:
+  #   eur_kwh: 0.2001         # heures pleines
+  #   windows:
+  #     - {from: "22:30", to: "06:30", eur_kwh: 0.1589}
+
+charging:
+  daily_target_pct: 80      # objectif au quotidien (ménage la batterie)
+  dc_target_pct: 80         # en charge rapide : au-delà ça s'effondre
+  max_target_pct: 100
+  max_marginal_eur_kwh: 0.60  # au-delà, on s'arrête dès que le besoin est couvert
+  unplug_margin_min: 15     # 1er rappel 15 min avant l'heure limite
+  car_limit: ask            # ask : bouton « Limiter à 80 % » dans la notif | auto | off
+  need_horizon_h: 36        # trajets pris en compte pour l'objectif d'une session
+
+comfort:                    # préchauffage / clim avant chaque départ connu
+  enabled: true
+  target_temp_c: 21
+  heat_below_c: 12          # en dessous : chauffage (15 à 30 min avant selon le froid)
+  cool_above_c: 26          # au-dessus : clim (10 à 15 min avant)
+  notice_min: 15            # notification « je lance à 07:50 » 15 min avant, avec « Pas cette fois »
+  dry_run: false            # true : tout se passe sauf l'ordre envoyé à la voiture
+
+evening:                    # rappel du soir si la voiture n'est pas branchée
+  enabled: true
+  time: "20:00"             # à partir de cette heure
+  until: "23:00"            # et pas après
+  below_pct: 50             # loin de la maison : sous ce %, ou pas assez pour rentrer
+  below_pct_home: 25        # à la maison : seulement sous ce %
+  away_km: 2                # au-delà, la voiture est « loin de la maison »
+  nearby_km: 1.5            # rayon pour proposer la borne la plus proche de la voiture
+  # dans tous les cas : aussi si un trajet des 36 h à venir demande plus que la batterie
+
+weekly:
+  enabled: true
+  ask_day: dimanche
+  ask_time: "19:00"
+  long_trip_km: 60
+
+planning:
+  reserve_pct: 15           # marge à l'arrivée
+  min_arrival_at_stop_pct: 8
+  corridor_km: 3            # écart max à l'itinéraire pour proposer un arrêt
+  min_dc_kw: 50
+  time_value_eur_h: 15      # combien vaut une heure pour toi (arbitre prix / temps d'attente)
+  horizon_h: 72             # jusqu'où on regarde l'agenda
+  max_charge_pct: 85
+
+agenda:
+  # Google Agenda > Paramètres de l'agenda > Intégrer l'agenda > "Adresse secrète au format iCal"
+  ical_url: null
+  ignore_keywords: [visio, zoom, meet.google, teams, http]
+
+notify:
+  ntfy_url: https://ntfy.sh # mieux : ton ntfy auto-hébergé (sur ntfy.sh, le contenu des alertes passe chez eux)
+  topic: null               # sans jeton, un nom long et imprévisible (20 caractères au moins), sinon tout le monde le lit
+  token: null
+  low_soc_pct: 20
+
+services:
+  osrm_url: https://router.project-osrm.org   # remplace par ton OSRM (voir README)
+  open_meteo_url: https://api.open-meteo.com
+  geocoders: null           # null = Géoplateforme IGN puis BAN
+
+irve:
+  datasets: null            # null = base nationale du Point d'accès national (dédoublonnée)
+  urls: {}                  # pour figer des URLs : {statique: ..., dynamique: ..., tarifs: ...}
+  dynamic_minutes: 60        # temps réel des bornes : 10 Mo par téléchargement
+  dynamic_minutes_active: 15 # quand la voiture est branchée
+  static_hour: 4
+
+api:
+  host: 0.0.0.0
+  port: 8080
+  token: null               # vide : une clé est créée au premier lancement (data/api_token), `chargeplan key` l'affiche
+  public_url: null          # ex. https://<machine>.<tailnet>.ts.net (les boutons des notifs y renvoient, signés)
+  # local_without_key: true # poste de développement seulement : pas de clé, l'API ne répond qu'à cette machine
+  # local_names: [10.0.2.2] #   (et à l'émulateur Android, qui voit la machine sous ce nom)
+  # docs: true              # pages /docs de l'API (chargées depuis un CDN)
+
+networks_file: mes_prix.yaml   # tes bornes et leurs vrais tarifs (voir mes_prix.example.yaml)

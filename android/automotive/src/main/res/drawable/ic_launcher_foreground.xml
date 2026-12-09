@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- l'éclair et la ligne de lumière de l'icône de l'appli web (static/app/icon.svg), dans la zone sûre de 108 dp -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.66"
+        android:scaleY="0.66">
+        <path
+            android:pathData="M112,312h288"
+            android:strokeWidth="10"
+            android:strokeColor="#22252B"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M112,312h196"
+            android:strokeWidth="12"
+            android:strokeColor="#1A8CFF"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#F2F3F5"
+            android:pathData="M270,128L196,236h56l-20,92 82,-124h-58l34,-76z" />
+    </group>
+</vector>

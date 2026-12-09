@@ -1,0 +1,55 @@
+services:
+  chargeplan:
+    build: .
+    container_name: chargeplan
+    restart: unless-stopped
+    # Sur un Synology, ./data appartient à ton utilisateur DSM (souvent 1026:100) : sans ces deux
+    # valeurs, SQLite ne peut pas écrire. Mets PUID et PGID dans un fichier .env (commande `id` en SSH).
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      # Cette machine seulement : on y accède par Tailscale (`tailscale serve --bg 8080`, voir le README) ou par un
+      # proxy HTTPS. Pour l'ouvrir au réseau de la maison sans Tailscale : "8080:8080".
+      - "127.0.0.1:8080:8080"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - ./data:/data
+      - ./config.yaml:/config/config.yaml:ro
+      - ./profiles:/app/profiles:ro
+    # Secrets dans le fichier .env (jamais versionné), à côté de ce fichier :
+    #   CHARGEPLAN_ICAL_URL=https://calendar.google.com/calendar/ical/.../basic.ics
+    #   CHARGEPLAN_NTFY_TOPIC=un-nom-long-et-imprevisible
+    #   CHARGEPLAN_API_TOKEN=...   (facultatif : sinon une clé est créée dans data/api_token, `chargeplan key`)
+    environment:
+      TZ: Europe/Paris
+      CHARGEPLAN_ICAL_URL: ${CHARGEPLAN_ICAL_URL:-}
+      CHARGEPLAN_NTFY_TOPIC: ${CHARGEPLAN_NTFY_TOPIC:-}
+      CHARGEPLAN_NTFY_TOKEN: ${CHARGEPLAN_NTFY_TOKEN:-}
+      CHARGEPLAN_API_TOKEN: ${CHARGEPLAN_API_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=5)"]
+      interval: 2m
+      timeout: 10s
+      retries: 3
+
+  # --- Optionnel : itinéraires auto-hébergés (OSRM, carte de France) ---------------
+  # Préparation une fois (voir README, ~30 min et ~8 Go de RAM pour la France) puis :
+  # osrm:
+  #   image: ghcr.io/project-osrm/osrm-backend:latest
+  #   restart: unless-stopped
+  #   command: osrm-routed --algorithm mld /osrm/france-latest.osrm
+  #   volumes:
+  #     - ./osrm:/osrm
+  #   ports:
+  #     - "5000:5000"
+  # puis dans config.yaml : services.osrm_url: http://osrm:5000
+
+  # --- Optionnel : notifications auto-hébergées ------------------------------------
+  # ntfy:
+  #   image: binwiederhier/ntfy
+  #   command: serve
+  #   restart: unless-stopped
+  #   ports:
+  #     - "8090:80"
+  #   volumes:
+  #     - ./ntfy:/var/lib/ntfy
