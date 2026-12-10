@@ -45,6 +45,12 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 | `DELETE /api/v1/climate/departure/{id}` | Retirer un départ noté |
 | `POST /api/v1/climate/skip` | `{"key": "..."}` : « Pas cette fois » pour un lancement prévu |
 | `POST /api/v1/climate/stop` | Arrêter la clim (ajouté le 8/12/2026 ; 409 si le fournisseur ne sait pas, 502 si la voiture refuse) |
+| `GET /api/v1/glance` → `drive` | Présent seulement quand la voiture roule (10/12/2026) : `line`, la ligne la plus utile pour qui conduit, choisie par le serveur dans cet ordre (arrivée prévue d'un trajet connu, sinon l'arrêt conseillé ; batterie basse : la borne fiable la plus proche ; loin de la maison : de quoi rentrer ; sinon l'autonomie), `sub` (km faits, conso du trajet), `tone` (`ok`, `warn`, `bad`), `dest`, `arrive_soc`, `eta`, `km`, `kwh_100`, `source` (`voiture` : appli de la voiture, en direct ; `cloud` : Renault) |
+| `GET /api/v1/push` | Les notifications d'Apple (10/12/2026) : `ready` (le serveur a sa clé APNs), ce que reçoit cet appareil (`prefs`), dernier envoi réussi ou raté |
+| `POST /api/v1/push` | Ce qu'une appli iPhone envoie à chaque lancement, champ absent inchangé : `bundle`, `env` (`sandbox` ou `production`), `device_token` (pastille, réveil discret), `widgets_token` (iOS 26), `start_tokens` (`charge`, `trip` : le serveur ouvre l'activité tout seul), `prefs` (`badge`, éteint par défaut ; `live_charge`, `live_trip`, allumés par défaut). Les jetons partent avec l'appareil quand il est retiré |
+| `POST /api/v1/push/activity` | `{"kind": "trip", "activity_id": "...", "token": "..."}` : le jeton d'une activité en cours, pour la tenir à jour ; sans `token`, elle s'est terminée sur l'iPhone |
+| `GET /api/v1/settings`, `POST /api/v1/settings` | Le rythme des relevés (10/12/2026) : `poll_driving` (relevé serré quand la voiture est éveillée, réglable), les rythmes (`repos` 30 min, `branchee` 10, `eveillee` 5, `maintenant`), `awake`, `moving`, `quota_hits` (refus de Renault pour excès de demandes) |
+| `POST /api/v1/vehicle/awake` | `{"minutes": 30}` : « Je prends la voiture », relevés toutes les 5 min pendant ce temps (raccourci de l'iPhone, automatisation « quand CarPlay se connecte ») |
 
 ## Exemple
 
@@ -64,8 +70,28 @@ GET /api/v1/glance
 }
 ```
 
+## Les envois du serveur vers l'iPhone (10/12/2026, `chargeplan/push.py`)
+
+Après chaque relevé, si le serveur a la clé APNs de l'environnement de l'iPhone visé (`apns.team_id`, `apns.sandbox` et `apns.production`, fichiers `data/apns-sandbox.p8` et `data/apns-production.p8` ; ou une seule clé `apns.key_id`, `data/apns.p8`) :
+
+- **pastille** : `{"aps": {"badge": 84}}` (type `alert`, sujet l'identifiant de l'appli), seulement si le % arrondi a
+  changé et si l'appareil l'a allumée ;
+- **widgets** : `{"aps": {"content-changed": true}}` (type `widgets`, sujet `<appli>.push-type.widgets`, iOS 26) ;
+- **réveil discret** : `{"aps": {"content-available": 1}}` (type `background`), au plus tous les quarts d'heure :
+  l'appli relève et passe la voiture à la montre ;
+- **activités en direct** (type `liveactivity`, sujet `<appli>.push-type.liveactivity`) : `start` sur chaque iPhone
+  (une fois par charge ou par trajet, avec `attributes-type` `ChargeAttributes` ou `TripAttributes` et
+  `input-push-channel`), puis `update` et `end` **diffusés une seule fois sur le canal** (iOS 18,
+  `/4/broadcasts/apps/<appli>`) : aucun jeton n'est attendu de l'iPhone, qui n'en donnait pas de façon fiable
+  (mesuré le 10/12/2026). Un canal par type d'activité, par appli et par environnement ; les identifiants sont rendus
+  à l'appli (`channels` de `POST /api/v1/push`) pour qu'elle y abonne aussi les activités qu'elle ouvre elle-même.
+  Sans canal, repli sur les jetons d'activité. Les dates de `content-state` sont en secondes depuis le 1er janvier 2001
+  (format de décodage d'ActivityKit), celles d'`aps` en secondes Unix.
+
+Un jeton refusé par Apple (410, `BadDeviceToken`, `Unregistered`) est oublié. `chargeplan doctor --push` envoie la
+pastille et les widgets tout de suite à chaque iPhone enregistré.
+
 ## Ensuite
 
-- Notifications des applis natives (APNs pour l'iPhone et la montre) : enregistrement des appareils.
-- Activité en direct de la charge (écran verrouillé, Dynamic Island, CarPlay) : mise à jour poussée par le serveur.
+- Les commandes de la montre en direct (elle passe aujourd'hui par l'iPhone).
 - Historique et bilan en v1 quand les écrans natifs en auront besoin.

@@ -7,7 +7,7 @@ timezone: Europe/Paris
 
 vehicle:
   profile: auto            # d'après le modèle (chez Renault) et la batterie (historique des charges) ; ou un fichier de profiles/
-  provider: renault         # renault | manual (saisie du % à la main)
+  provider: renault         # renault | manual (saisie du % à la main) | demo (voiture fictive, pour essayer)
   # Puissance AC maximale de ta voiture (chargeur embarqué). Scénic : 7,4 kW de série avant juin 2025, 11 kW
   # ensuite, 22 kW en option. Attention : une charge à 22 kW dans l'historique peut venir d'une petite borne DC.
   ac_effective_kw: 7.4
@@ -16,6 +16,7 @@ vehicle:
     vin: null               # null = premier véhicule du compte
   poll_minutes: 30          # relevé normal
   poll_minutes_charging: 10 # relevé quand la voiture est branchée (détection de charge bloquée)
+  poll_minutes_driving: 5   # voiture éveillée ou « je prends la voiture » (0 : jamais) ; réglable aussi dans les applis
 
 home:
   address: "1 rue de l'Exemple, 75001 Paris"   # ou lat/lon
@@ -82,6 +83,17 @@ notify:
   token: null
   low_soc_pct: 20
 
+# Notifications d'Apple (facultatif) : pastille de l'icône, widgets et activités en direct appli fermée, pour une
+# appli iPhone signée par ta propre équipe Apple. Une clé APNs par environnement (« Sandbox » pour une appli
+# installée depuis Xcode, « Production » pour TestFlight et l'App Store), réservée au topic de ton appli ; le fichier
+# .p8 se pose dans data/ (droits 600), jamais dans ce fichier. Sans clé, rien ne part et l'appli se met à jour seule
+# en arrière-plan quand iOS le permet. Les activités en direct passent par des canaux de diffusion (iOS 18) : le
+# serveur doit pouvoir joindre le port 2196 (bac à sable : 2195) d'Apple pour les créer.
+# apns:
+#   team_id: XXXXXXXXXX
+#   sandbox: {key_id: XXXXXXXXXX}      # fichier data/apns-sandbox.p8
+#   production: {key_id: XXXXXXXXXX}   # fichier data/apns-production.p8
+
 services:
   osrm_url: https://router.project-osrm.org   # remplace par ton OSRM (voir README)
   open_meteo_url: https://api.open-meteo.com
@@ -106,3 +118,12 @@ api:
   # docs: true              # pages /docs de l'API (chargées depuis un CDN)
 
 networks_file: mes_prix.yaml   # tes bornes et leurs vrais tarifs (voir mes_prix.example.yaml)
+
+# Notifications d'Apple (facultatif) : la pastille, les widgets et les activités en direct de l'iPhone suivent la
+# voiture appli fermée. Clé .p8 créée dans le compte développeur Apple (Keys, « Apple Push Notifications service »),
+# posée dans data/apns.p8 (droits 600). Voir chargeplan/apns.py.
+# Une clé par environnement, réservée à ton appli (« Topic Specific ») : data/apns-sandbox.p8 et data/apns-production.p8.
+# apns:
+#   team_id: FGHIJ67890
+#   sandbox: {key_id: ABCDE12345}
+#   production: {key_id: KLMNO12345}

@@ -129,7 +129,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badURL: return "Adresse du serveur invalide."
-        case .unauthorized: return "Clé refusée par le serveur : vérifie-la dans les réglages."
+        case .unauthorized: return "Ton serveur ne reconnaît pas cet iPhone. Relie-le de nouveau : appli web, Plus, Appareils."
         case .http(let code, let detail): return detail ?? "Le serveur a répondu \(code)."
         case .offline(let why): return "Serveur injoignable (\(why)). Tailscale est-il actif ?"
         }
@@ -137,6 +137,24 @@ enum APIError: LocalizedError {
 }
 
 /// Le client de l'API v1. Toutes les routes exigent la clé (en-tête Authorization).
+struct PushStatus: Codable, Equatable {
+    var ready: Bool
+    var prefs: [String: Bool]
+    var devices: Int
+    var last_ok: String?
+    var last_error: String?
+    /// Les canaux de diffusion des activités (trip, charge) : le serveur les met à jour par là (10/12/2026).
+    var channels: [String: String]? = nil
+}
+
+struct ServerSettings: Codable, Equatable {
+    var poll_driving: Bool
+    var poll_minutes: [String: Double]
+    var awake: Bool
+    var moving: Bool
+    var quota_hits: Int
+}
+
 struct API {
     var baseURL = Server.url
     var key = Server.key
@@ -175,7 +193,7 @@ struct API {
     var demo: Bool { baseURL.lowercased() == Server.demoURL }
 
     func glance() async throws -> Glance {
-        if demo { return .demo }
+        if demo { return Server.shared.bool(forKey: "demoTrajet") ? .demoDrive : .demo }
         let g = try JSONDecoder().decode(Glance.self, from: try await send(try request("/api/v1/glance")))
         Server.cache(g)
         return g
@@ -210,6 +228,44 @@ struct API {
         if demo { return horn ? "klaxon demandé" : "feux demandés" }
         let d = try await send(try request(horn ? "/api/v1/vehicle/horn" : "/api/v1/vehicle/lights", method: "POST", body: [:]))
         return ((try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["detail"] as? String) ?? "demandé"
+    }
+
+    // ---- notifications d'Apple et réglages du serveur (10/12/2026)
+
+    /// Ce que cet iPhone envoie à chaque lancement : ses jetons et ses envies (champ absent : inchangé).
+    @discardableResult
+    func registerPush(_ body: [String: Any]) async throws -> PushStatus {
+        if demo { return PushStatus(ready: false, prefs: [:], devices: 0, last_ok: nil, last_error: nil) }
+        return try JSONDecoder().decode(PushStatus.self, from: try await send(try request("/api/v1/push", method: "POST", body: body)))
+    }
+
+    func pushStatus() async throws -> PushStatus {
+        if demo { return PushStatus(ready: false, prefs: [:], devices: 0, last_ok: nil, last_error: nil) }
+        return try JSONDecoder().decode(PushStatus.self, from: try await send(try request("/api/v1/push")))
+    }
+
+    /// Le jeton d'une activité en direct en cours ; nil quand elle s'est terminée sur l'iPhone.
+    func pushActivity(kind: String, id: String, token: String?) async throws {
+        if demo { return }
+        var body: [String: Any] = ["kind": kind, "activity_id": id]
+        if let token { body["token"] = token }
+        _ = try await send(try request("/api/v1/push/activity", method: "POST", body: body))
+    }
+
+    func settings(pollDriving: Bool? = nil) async throws -> ServerSettings {
+        if demo { return ServerSettings(poll_driving: true, poll_minutes: ["repos": 30, "branchee": 10, "eveillee": 5], awake: false, moving: false, quota_hits: 0) }
+        let r = pollDriving.map { try? request("/api/v1/settings", method: "POST", body: ["poll_driving": $0]) }
+            ?? (try? request("/api/v1/settings"))
+        guard let r else { throw APIError.badURL }
+        return try JSONDecoder().decode(ServerSettings.self, from: try await send(r))
+    }
+
+    /// « Je prends la voiture » : le serveur relève de près pendant 30 min.
+    @discardableResult
+    func carAwake(minutes: Int = 30) async throws -> String {
+        if demo { return "relevés serrés (démo)" }
+        let d = try await send(try request("/api/v1/vehicle/awake", method: "POST", body: ["minutes": minutes]))
+        return ((try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["detail"] as? String) ?? "noté"
     }
 
     @discardableResult

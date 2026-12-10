@@ -7,7 +7,6 @@ struct ChargeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ChargeAttributes.self) { context in
             LockScreen(context: context)
-                .padding(16)
                 .activityBackgroundTint(Color.black.opacity(0.75))
                 .activitySystemActionForegroundColor(Look.charge)
         } dynamicIsland: { context in
@@ -37,13 +36,34 @@ struct ChargeLiveActivity: Widget {
                 Text(Fmt.num(s.soc)).monospacedDigit().foregroundStyle(Look.charge)
             }
         }
+        .supplementalActivityFamilies([.small])  // la montre (Smart Stack) et CarPlay (iOS 26)
     }
 }
 
 private struct LockScreen: View {
+    @Environment(\.activityFamily) private var family
     let context: ActivityViewContext<ChargeAttributes>
     var body: some View {
         let s = context.state
+        if family == .small {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: context.attributes.dc ? "bolt.fill" : "powerplug.fill").font(.caption)
+                        .foregroundStyle(Look.charge)
+                    Text("\(Fmt.num(s.soc)) %").font(.title3.weight(.semibold)).monospacedDigit()
+                    Spacer(minLength: 0)
+                    if let p = s.powerKW { Text("\(Fmt.num(p, 1)) kW").font(.caption).foregroundStyle(Look.text2) }
+                }
+                Footline(state: s, station: context.attributes.station)
+            }
+            .padding(10)
+            .foregroundStyle(.white)
+        } else {
+            full(s).padding(16)
+        }
+    }
+
+    private func full(_ s: ChargeAttributes.ContentState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: context.attributes.dc ? "bolt.fill" : "powerplug.fill").foregroundStyle(Look.charge).glow()
@@ -52,8 +72,8 @@ private struct LockScreen: View {
                 if let p = s.powerKW { Text("\(Fmt.num(p, 1)) kW").font(.subheadline).monospacedDigit() }
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(Fmt.num(s.soc)).font(.system(size: 40, weight: .thin)).monospacedDigit()
-                Text("%").font(.title3.weight(.light)).foregroundStyle(Look.text2)
+                Text(Fmt.num(s.soc)).font(.system(size: 40, weight: .semibold)).monospacedDigit()
+                Text("%").font(.title3.weight(.semibold)).foregroundStyle(Look.text2)
                 Spacer()
                 if let t = s.target, let eta = s.etaTarget, eta > .now {
                     VStack(alignment: .trailing, spacing: 0) {
@@ -77,11 +97,11 @@ private struct Footline: View {
         HStack {
             if let u = state.unplugBy {
                 Label {
-                    Text("Débrancher avant ") + Text(u, style: .time)
+                    Text("Débrancher avant \(u, style: .time)")
                 } icon: { Image(systemName: "clock") }
                 .foregroundStyle(.white)
             } else if let t = state.target, let e = state.etaTarget {
-                Text("\(t) % vers ") + Text(e, style: .time)
+                Text("\(t) % vers \(e, style: .time)")
             } else if let station {
                 Text(station)
             }

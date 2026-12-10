@@ -48,19 +48,15 @@ struct BatteryWidget: Widget {
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline, .accessoryCorner])
         #else
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+        .pushHandler(WidgetPush.self)  // le serveur dit « le % a changé » (iOS 26, notifications d'Apple)
         #endif
     }
 }
 
+/// Le fond des widgets d'Apple en mode sombre : noir uni, sans lueur (10/12/2026).
 private struct WidgetBackground: View {
     let charging: Bool
-    var body: some View {
-        ZStack {
-            Color.black
-            RadialGradient(colors: [Look.charge.opacity(charging ? 0.35 : 0.12), .clear],
-                           center: .init(x: 0.5, y: 1.1), startRadius: 0, endRadius: 160)
-        }
-    }
+    var body: some View { Color.black }
 }
 
 struct BatteryWidgetView: View {

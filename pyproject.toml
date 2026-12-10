@@ -1,18 +1,20 @@
 [project]
 name = "chargeplan"
-version = "0.10.0"
+version = "0.11.0"
 description = "Anticipation de la recharge d'un VE : batterie, agenda, bornes fiables, prix réel selon la voiture."
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
-    "httpx>=0.27",
+    "httpx[http2]>=0.27",  # HTTP/2 : exigé par les notifications d'Apple (APNs)
     "pyyaml>=6.0",
     "icalendar>=5.0",
     "recurring-ical-events>=2.2",
     "renault-api>=0.6.3",  # double authentification (code par e-mail)
     "segno>=1.6",  # QR codes d'appairage des appareils (licence BSD, pur Python)
+    "cryptography>=42",  # signature ES256 du jeton des notifications d'Apple (avec PyJWT, déjà là par renault-api)
+    "pyjwt>=2.8",
 ]
 
 [project.optional-dependencies]

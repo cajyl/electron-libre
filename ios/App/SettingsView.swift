@@ -79,7 +79,6 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } }
             }
         }
-        .presentationBackground(.ultraThinMaterial)
         .sheet(isPresented: $scan) { PairingScanner().environment(store) }
     }
 

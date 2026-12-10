@@ -135,6 +135,11 @@ def is_last_owner(con, device_id: int) -> bool:
 
 def revoke(con, device_id: int) -> bool:
     cur = con.execute("UPDATE device SET revoked_ts=? WHERE id=? AND revoked_ts IS NULL", (_iso(_now()), device_id))
+    # ses jetons de notification partent avec lui : plus rien n'arrive sur un iPhone retiré
+    con.execute("DELETE FROM push_token WHERE device_id=?", (device_id,))
+    con.execute("DELETE FROM push_device WHERE device_id=?", (device_id,))
+    # et les canaux partagés des activités changent : l'appareil retiré n'en suit plus aucun
+    con.execute("DELETE FROM meta WHERE key LIKE 'push:channel:%' OR key LIKE 'push:bc:%'")
     con.commit()
     return cur.rowcount == 1
 
@@ -151,9 +156,15 @@ def web_pair_url(server: str, code: str) -> str:
 
 
 def qr_svg(text: str) -> str:
-    """Le QR code en SVG : modules noirs sur fond blanc (les lecteurs n'aiment pas l'inverse), marge réglementaire."""
+    """Le QR code en SVG : modules noirs sur fond blanc (les lecteurs n'aiment pas l'inverse), marge réglementaire.
+    Toujours avec un viewBox, pour que l'appli le mette à sa taille sans le rogner : jusqu'au 9/12/2026, un SVG à
+    taille fixe sans viewBox, réduit par le CSS, perdait sa droite et son bas, et ne se lisait plus."""
     import segno
-    return segno.make(text, error="m").svg_inline(scale=6, border=4, dark="#000", light="#fff")
+    qr = segno.make(text, error="m")
+    side = qr.symbol_size(scale=6, border=4)[0]
+    svg = qr.svg_inline(scale=6, border=4, dark="#000", light="#fff", omitsize=True)
+    return svg.replace("<svg ", f'<svg width="{side}" height="{side}" shape-rendering="crispEdges" '
+                                'role="img" aria-label="QR code" ', 1)
 
 
 def qr_terminal(text: str) -> None:

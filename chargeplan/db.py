@@ -122,6 +122,16 @@ CREATE TABLE IF NOT EXISTS pairing (
     code_hash TEXT PRIMARY KEY, created_ts TEXT, expires_ts TEXT NOT NULL, used_ts TEXT
 );
 
+-- notifications d'Apple (10/12/2026) : ce que veut chaque appareil relié (0 : clé principale ou Mac sans clé), et
+-- ses jetons (appareil, widgets, démarrage d'une activité, activité en cours) ; effacés avec l'appareil
+CREATE TABLE IF NOT EXISTS push_device (
+    device_id INTEGER PRIMARY KEY, bundle TEXT NOT NULL, env TEXT NOT NULL, prefs TEXT, updated_ts TEXT
+);
+CREATE TABLE IF NOT EXISTS push_token (
+    device_id INTEGER NOT NULL, kind TEXT NOT NULL, token TEXT NOT NULL, ref TEXT, updated_ts TEXT,
+    PRIMARY KEY (device_id, kind)
+);
+
 -- boutons de notification déjà utilisés (une signature ne sert qu'une fois), purgés à expiration
 CREATE TABLE IF NOT EXISTS used_sig (sig TEXT PRIMARY KEY, exp INTEGER NOT NULL);
 

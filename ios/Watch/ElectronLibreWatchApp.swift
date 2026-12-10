@@ -103,7 +103,7 @@ struct WatchHome: View {
                 }
                 if store.demo {
                     Text("Données d'exemple").font(.caption2).foregroundStyle(Look.text3)
-                } else if let a = g.car.age_min {
+                } else if let a = g.ageNow {
                     Text(a < 2 ? "Relevé à l'instant" : "Relevé il y a \(Self.age(a))")
                         .font(.caption2).foregroundStyle(Look.text3)
                 }

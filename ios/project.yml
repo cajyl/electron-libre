@@ -7,7 +7,8 @@ options:
   developmentLanguage: fr
   createIntermediateGroups: true
   deploymentTarget:
-    iOS: "18.0"
+    # iOS 26 (10/12/2026) : widgets tenus à jour par le serveur, barre d'onglets et bandeau de charge d'iOS 26
+    iOS: "26.0"
     # L'Apple Watch Ultra de 1re génération s'arrête à watchOS 26 : ne pas monter au-delà (comme Coulée).
     watchOS: "11.0"
 
@@ -54,6 +55,12 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # L'activité en direct de la charge (écran verrouillé, Dynamic Island, CarPlay sur iOS 26)
         NSSupportsLiveActivities: true
+        # le trajet en direct change souvent (un point de % toutes les quelques minutes) : budget d'envois élargi
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        # un relevé de temps en temps en arrière-plan (iOS choisit le moment), et le réveil discret du serveur
+        UIBackgroundModes: [fetch, remote-notification]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(EL_BUNDLE_ID).releve
         ELKeychainGroup: $(AppIdentifierPrefix)$(EL_BUNDLE_ID)
         ELAppGroup: group.$(EL_BUNDLE_ID)
         # Le serveur de développement sur le Mac (http://localhost:8080) ; en vrai, HTTPS par Tailscale
@@ -63,7 +70,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1"
-        CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+        CODE_SIGN_ENTITLEMENTS: Config/App$(EL_PUSH_VARIANT).entitlements
+        # automatique par défaut ; un poste sans compte dans Xcode peut signer avec un profil fait à la main
+        CODE_SIGN_STYLE: $(EL_APP_SIGN_STYLE)
+        PROVISIONING_PROFILE_SPECIFIER: $(EL_APP_PROFILE)
 
   ElectronLibreWidgets:
     type: app-extension
@@ -87,7 +97,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(EL_BUNDLE_ID).widgets
         TARGETED_DEVICE_FAMILY: "1"
-        CODE_SIGN_ENTITLEMENTS: Config/Widgets.entitlements
+        CODE_SIGN_ENTITLEMENTS: Config/Widgets$(EL_PUSH_VARIANT).entitlements
+        CODE_SIGN_STYLE: $(EL_WIDGETS_SIGN_STYLE)
+        PROVISIONING_PROFILE_SPECIFIER: $(EL_WIDGETS_PROFILE)
 
   # La montre n'est pas sur Tailscale : elle reçoit la voiture par l'iPhone (WatchConnectivity) et lui confie ses
   # commandes. Ses complications affichent le dernier résumé reçu.

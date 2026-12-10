@@ -7,31 +7,32 @@
 <title>Rappel</title>
 <style>
   :root {
-    --bg:#000000; --card:#17191d; --fg:#f5f6f7; --muted:#8c919a; --line:#2c2f36;
-    --accent:#4a74f0; --accent-soft:#1d2740; --ok:#2fd17a; --warn:#f2a93b; --radius:22px;
+    /* les couleurs d'iOS en mode sombre, comme l'appli (10/12/2026) */
+    --bg:#000000; --card:#1c1c1e; --fg:#ffffff; --muted:rgba(235,235,245,.6); --line:rgba(84,84,88,.65);
+    --accent:#0a84ff; --accent-soft:rgba(10,132,255,.18); --ok:#0a84ff; --warn:#ff453a; --radius:26px;
     color-scheme: dark;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:17px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif; }
   main { max-width:480px; margin:0 auto; padding:calc(18px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); }
-  .card { background:var(--card); border-radius:var(--radius); padding:18px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
-  .eyebrow { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  .card { background:var(--card); border-radius:var(--radius); padding:18px; }
+  .eyebrow { font-size:15px; font-weight:600; color:var(--muted); }
   h1 { font-size:22px; line-height:1.25; margin:6px 0 10px; letter-spacing:-.01em; }
   .body { color:var(--muted); white-space:pre-line; font-size:16px; }
-  h2 { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:26px 4px 10px; }
+  h2 { font-size:15px; font-weight:600; color:var(--muted); margin:26px 16px 8px; }
   button { font:inherit; cursor:pointer; border:none; }
-  .primary { width:100%; background:var(--accent); color:#fff; font-weight:600; border-radius:14px; padding:15px 16px; }
+  .primary { width:100%; background:var(--accent); color:#fff; font-weight:600; border-radius:999px; padding:15px 16px; }
   .primary small { display:block; font-weight:400; opacity:.85; font-size:14px; margin-top:2px; }
   .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
-  .slot { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:14px; padding:13px 6px; font-weight:600; font-size:16px; }
+  .slot { background:var(--card); color:var(--fg); border:0; border-radius:999px; padding:13px 6px; font-weight:600; font-size:16px; }
   .slot:active, .primary:active, .quiet:active { transform:scale(.98); }
   .at { display:flex; gap:8px; margin-top:8px; }
-  .at input { flex:1; font:inherit; font-size:18px; padding:12px 14px; border-radius:14px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
-  .at button { background:var(--accent-soft); color:var(--accent); font-weight:600; border-radius:14px; padding:0 18px; }
-  .quiet { width:100%; background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:14px; padding:13px; margin-top:10px; }
+  .at input { flex:1; font:inherit; font-size:18px; padding:12px 14px; border-radius:12px; border:0; background:var(--card); color:var(--fg); }
+  .at button { background:var(--accent-soft); color:var(--accent); font-weight:600; border-radius:999px; padding:0 18px; }
+  .quiet { width:100%; background:transparent; color:var(--accent); border:0; border-radius:999px; padding:13px; margin-top:10px; }
   .done { text-align:center; padding:36px 18px; }
-  .done .tick { width:56px; height:56px; border-radius:50%; background:var(--ok); color:#00150a; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
+  .done .tick { width:56px; height:56px; border-radius:50%; background:var(--ok); color:#fff; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
   .done p { margin:6px 0 0; color:var(--muted); }
   .err { color:var(--warn); margin-top:12px; text-align:center; }
   [hidden] { display:none !important; }
@@ -98,7 +99,7 @@ function done(title, text) {
 }
 function fail(e) { $('err').hidden = false; $('err').textContent = 'Impossible : ' + e; }
 
-// « Rappelle-moi dans X » : pour une charge, c'est le rappel de débranchement ; sinon on reporte ce rappel
+// « Rappelle-moi dans X » : pour une charge, c'est le rappel de débranchement ; sinon on reporte ce rappel
 function later(params) {
   const path = ctx.kind === 'session'
     ? `/api/session/remind?sid=${ctx.sid}&${params}`

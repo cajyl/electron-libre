@@ -89,3 +89,11 @@ def test_catalogue_des_profils_renault_et_dacia():
     assert profiles.choose(cat, "XBG2VE")["id"] == "dacia_spring"
     # sans prise rapide, aucune borne DC
     assert profiles.load_profile(ROOT / "profiles" / "renault_zoe_ze40.yaml").dc_connector is None
+
+
+def test_le_catalogue_ignore_les_fichiers_caches_du_mac(tmp_path):
+    # vu le 9/12/2026 : une copie faite depuis un Mac glisse « ._x.yaml » (binaire) à côté de chaque profil
+    (tmp_path / "a.yaml").write_text("id: a\nname: A\nusable_kwh: 40\n", encoding="utf-8")
+    (tmp_path / "._a.yaml").write_bytes(b"\x00\x05\x16\x07\xa3\xff")
+    (tmp_path / "b.yaml").write_bytes(b"\xa3 pas de l'UTF-8")
+    assert [p["id"] for p in profiles.catalog(tmp_path)] == ["a"]

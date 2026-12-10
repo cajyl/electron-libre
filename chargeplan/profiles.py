@@ -8,11 +8,14 @@ Rien ici n'est propre au Scénic : chaque voiture est décrite par un fichier YA
 
 from __future__ import annotations
 
+import logging
 import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -157,8 +160,14 @@ def catalog(directory: Path) -> list[dict]:
     """Les profils connus : id, nom, fichier, codes de modèle Renault, capacité utile, profil par défaut du modèle."""
     out = []
     for f in sorted(Path(directory).glob("*.yaml")):
-        d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
-        if "id" in d and "usable_kwh" in d:
+        if f.name.startswith("."):
+            continue   # « ._x.yaml » : métadonnées qu'un Mac glisse dans une copie (tar, clé USB, partage réseau)
+        try:
+            d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        except (UnicodeDecodeError, yaml.YAMLError) as e:
+            log.warning("profil %s illisible, ignoré : %s", f.name, e)
+            continue
+        if isinstance(d, dict) and "id" in d and "usable_kwh" in d:
             out.append({"id": d["id"], "name": d["name"], "path": f, "usable_kwh": float(d["usable_kwh"]),
                         "models": [str(m).upper() for m in d.get("models") or []], "default": bool(d.get("default"))})
     return out

@@ -36,7 +36,7 @@ def test_accueil_en_un_appel(svc, monkeypatch):  # noqa: F811
     car = h["car"]
     assert car["soc"] == 84 and car["range_km"] == 336 and car["age_min"] == 12
     assert car["away"] is True and car["place"] == "à Les Granges" and car["home_km"] > 50
-    assert h["can"] == {"limit": False, "hvac": False, "horn": False, "poll": False}  # fournisseur manuel
+    assert h["can"] == {"limit": False, "hvac": False, "horn": False, "poll": False, "demo": False}  # fournisseur manuel
     assert h["month"]["charges"] == 0 and h["session"] is None
 
 

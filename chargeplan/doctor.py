@@ -36,7 +36,7 @@ def _h(td: timedelta | None) -> str:
     return f"{h * 60:.0f} min" if h < 1 else f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} jours"
 
 
-def run(svc, poll: bool = False, send_test: bool = False) -> list[tuple[str, str, str]]:
+def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = False) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
     cfg = svc.cfg
 
@@ -159,6 +159,20 @@ def run(svc, poll: bool = False, send_test: bool = False) -> list[tuple[str, str
                                None, [notify.action_http("Tester le bouton", cfg["api"], "/api/ping"),
                                       notify.action_view("Ouvrir la carte", cfg["api"], "/")])
             add(OK if sent else FAIL, "notification d'essai", "envoyée" if sent else "refusée par ntfy")
+    # ---- notifications d'Apple (pastille, widgets, activités en direct appli fermée)
+    from . import push
+    ps = push.status(svc)
+    if not ps["ready"]:
+        add(WARN, "notifications d'Apple", "pas de clé APNs (apns.team_id, apns.sandbox / apns.production) : la pastille et "
+            "les widgets ne suivent la voiture qu'à l'ouverture de l'appli")
+    else:
+        add(OK, "notifications d'Apple", f"clé(s) pour {', '.join(ps['envs'])}, {ps['devices']} iPhone enregistré(s)"
+            + (f", dernière erreur : {ps['last_error']}" if ps.get("last_error") else ""))
+        if push_test:
+            for r in asyncio.run(push.test(svc)):
+                add(OK if r.get("code") == 200 else FAIL, "envoi Apple",
+                    f"appareil {r.get('device')}, {r.get('what')} : {r.get('code')} {r.get('reason') or ''}".strip()
+                    if "code" in r else str(r))
     api = cfg["api"]
     from . import security
     has_key = api.get("token") or (cfg.data_dir / security.TOKEN_FILE).exists()

@@ -131,6 +131,9 @@ class Service:
         v = self.cfg["vehicle"]
         if v["provider"] == "renault":
             return RenaultProvider(self.cfg.data_dir / "renault.json", v["renault"]["locale"], v["renault"]["vin"])
+        if v["provider"] == "demo":
+            from .demo import DemoProvider
+            return DemoProvider(self.con, self.cfg["timezone"])
         return ManualProvider(self.con)
 
     async def poll_vehicle(self) -> VehicleState | None:
@@ -138,6 +141,9 @@ class Service:
         try:
             st = await prov.fetch()
         except Exception as e:
+            from . import drive
+            if drive.is_quota_error(e):
+                drive.quota_hit(self)   # Renault freine : une heure au rythme lent, sans alerte
             self._vehicle_failure(e)
             raise
         db.set_meta(self.con, "vehicle:failures", "0")
@@ -160,7 +166,17 @@ class Service:
         if self.pending_limit and getattr(prov, "supports_limit", False):
             target, self.pending_limit = self.pending_limit, None
             await self.set_limit(target)
+        if st and self.cfg["vehicle"]["provider"] != "manual":
+            await self.after_state(st)
         return st
+
+    async def after_state(self, st: VehicleState) -> None:
+        """Après un relevé : la pastille, les widgets et les activités en direct des iPhone reliés suivent."""
+        from . import push
+        try:
+            await push.after_state(self, st)
+        except Exception:  # noqa: BLE001  (un envoi raté ne doit jamais bloquer les relevés)
+            log.exception("notifications d'Apple")
 
     def _vehicle_failure(self, e: Exception) -> None:
         """Prévient (une fois par jour) quand la voiture ne répond plus : sans relevé, tout le reste est aveugle."""
@@ -181,7 +197,7 @@ class Service:
     def endpoint_status(self, endpoint: str) -> str:
         """« ok », « refusé » ou « non documenté » pour ta voiture (table de renault-api, sans réseau)."""
         prov = self.provider()
-        if not isinstance(prov, RenaultProvider) or not prov.cred_path.exists():
+        if not hasattr(prov, "endpoint_status") or isinstance(prov, RenaultProvider) and not prov.cred_path.exists():
             return "non documenté"
         try:
             return prov.endpoint_status(endpoint)
@@ -316,7 +332,8 @@ class Service:
             "can": {"limit": bool(getattr(prov, "supports_limit", False)),
                     "hvac": bool(getattr(prov, "supports_hvac", False)),
                     "horn": bool(getattr(prov, "supports_horn", False)),
-                    "poll": self.cfg["vehicle"]["provider"] != "manual"},
+                    "poll": self.cfg["vehicle"]["provider"] != "manual",
+                    "demo": bool(getattr(prov, "demo", False))},
             "evening": db.get_meta(self.con, f"evening:{now.date().isoformat()}"),
             "prefs": insights.get_prefs(self.con),
             "vehicle": self.vehicle_info(),

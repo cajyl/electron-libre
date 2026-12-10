@@ -1,73 +1,74 @@
 import SwiftUI
 
-/// Le « showroom de nuit » : fond noir, blanc et gris pour tout, **une seule couleur**, le bleu électrique, toujours
-/// allumé (son halo). Pas d'icônes de couleur ni d'orange (demande d'Augustin du 8/12/2026, comme Coulée) ; le rouge
-/// ne dit que le danger (batterie sous 20 %, trajet impossible sans recharger).
+/// Les couleurs et matières du système, sans rien réinventer (refonte du 10/12/2026, demande d'Augustin : « reprendre
+/// le standard des applications iPhone », Liquid Glass, des couleurs nettes, plus de halo « baveux ») :
+/// - le **bleu d'iOS** pour ce qui se touche (boutons, liens, sélection) et pour l'énergie (batterie, charge) : une
+///   seule couleur (le vert de la batterie détonnait à côté du bleu, retour d'Augustin du 10/12/2026) ;
+/// - le **vert** des interrupteurs, comme partout dans iOS ;
+/// - le **rouge** pour le danger (batterie sous 20 %, trajet impossible) ;
+/// - le texte et les fonds du système (étiquettes primaire, secondaire, tertiaire ; cartes des listes groupées).
 enum Look {
-    /// La couleur de l'appli : l'énergie (batterie, charge, ce qui est actif, ce qui va bien).
-    static let charge = Color(.displayP3, red: 0.08, green: 0.53, blue: 1.0)
-    static let red = Color(red: 1.0, green: 0.38, blue: 0.34)
-    static let plate2 = Color(white: 0.10)
-    static let text2 = Color(white: 0.64)
-    static let text3 = Color(white: 0.40)
-    static let hairline = Color.white.opacity(0.12)
+    /// Ce qui se touche : le bleu du système.
+    static let accent = Color.blue
+    /// L'énergie (batterie, charge) : le même bleu d'iOS.
+    static let charge = Color.blue
+    /// Les interrupteurs : le vert d'iOS.
+    static let toggle = Color.green
+    static let red = Color.red
+    #if os(iOS)
+    static let text2 = Color(.secondaryLabel)
+    static let text3 = Color(.tertiaryLabel)
+    static let hairline = Color(.separator)
+    /// Le fond d'une carte : celui des cellules des listes groupées d'iOS.
+    static let card = Color(.secondarySystemGroupedBackground)
+    /// Le fond d'une piste (jauge vide, case éteinte).
+    static let track = Color(.tertiarySystemFill)
+    #else
+    static let text2 = Color.white.opacity(0.62)
+    static let text3 = Color.white.opacity(0.38)
+    static let hairline = Color.white.opacity(0.14)
+    static let card = Color.white.opacity(0.10)
+    static let track = Color.white.opacity(0.16)
+    #endif
+    static let plate2 = card
+    /// L'arrondi des cartes, celui des listes groupées d'iOS 26.
+    static let radius: CGFloat = 26
 
-    /// Couleur de la batterie selon le niveau : bleu, rouge sous 20 % (comme la batterie de l'iPhone).
+    /// Couleur de la batterie selon le niveau : bleu, rouge sous 20 %.
     static func tint(_ soc: Double?) -> Color {
         guard let soc else { return text3 }
         return soc < 20 ? red : charge
     }
 
-    /// Le ton du mot du jour : blanc au calme, bleu en charge, rouge en danger.
+    /// Le ton d'une phrase : blanc au calme, bleu en charge, rouge en danger.
     static func tone(_ t: String) -> Color {
         switch t {
         case "bad": return red
         case "charge": return charge
-        default: return .white
+        default: return .primary
         }
     }
-
-    /// Le cœur d'un trait allumé : la même couleur, plus claire, au centre seulement (comme un tube de néon).
-    static func core(_ c: Color) -> Color { c.mix(with: .white, by: 0.38) }
 }
 
 extension View {
-    /// Le halo de la couleur : discret, une lueur proche et une diffuse. Partout où il y a du bleu.
-    func glow(_ color: Color = Look.charge, radius: CGFloat = 6, on: Bool = true) -> some View {
-        shadow(color: on ? color.opacity(0.55) : .clear, radius: on ? radius * 0.45 : 0)
-            .shadow(color: on ? color.opacity(0.28) : .clear, radius: on ? radius * 1.5 : 0)
-    }
+    /// Plus de halo (10/12/2026) : gardé comme point d'appel, sans effet.
+    func glow(_ color: Color = Look.charge, radius: CGFloat = 6, on: Bool = true) -> some View { self }
 }
 
-/// Un trait allumé (jauges, barres) : la couleur, son cœur plus clair, son halo. Pas d'aplat.
+/// Un trait plein (jauges, barres), sans halo.
 struct Neon: View {
     var color: Color = Look.charge
     var height: CGFloat
-
-    var body: some View {
-        Capsule().fill(color)
-            .overlay {
-                Capsule().fill(Look.core(color))
-                    .frame(height: max(1, height * 0.36))
-                    .padding(.horizontal, height * 0.45)
-                    .blur(radius: height * 0.12)
-            }
-            .glow(color, radius: max(4, height * 1.6))
-    }
+    var body: some View { Capsule().fill(color) }
 }
 
-/// Un rond allumé (commande active, éclair de charge) : lumineux au centre, la couleur au bord, son halo.
+/// Un rond plein, sans halo.
 struct NeonDisc: View {
     var color: Color = Look.charge
-    var body: some View {
-        Circle()
-            .fill(RadialGradient(colors: [Look.core(color), color], center: .init(x: 0.5, y: 0.42), startRadius: 0, endRadius: 34))
-            .glow(color, radius: 10)
-    }
+    var body: some View { Circle().fill(color) }
 }
 
-/// La ligne de lumière de la batterie : un tube du même bleu sur toute sa longueur, son halo, et une petite
-/// floraison de lumière au niveau du %. Plus de dégradé vers le blanc (illogique : le plein n'est pas « plus blanc »).
+/// La jauge de la batterie, comme celles d'iOS : une piste grise, le niveau en bleu (rouge sous 20 %).
 struct LightLine: View {
     var soc: Double?
     var height: CGFloat = 4
@@ -75,45 +76,16 @@ struct LightLine: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
             let p = max(0, min(1, (soc ?? 0) / 100))
-            let tint = Look.tint(soc)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.09))
-                if glow {
-                    Neon(color: tint, height: height).frame(width: max(height, w * p))
-                    Circle()
-                        .fill(RadialGradient(colors: [Look.core(tint), tint], center: .center, startRadius: 0, endRadius: height))
-                        .frame(width: height * 1.9, height: height * 1.9)
-                        .glow(tint, radius: height * 2.4)
-                        .offset(x: max(0, w * p - height * 0.95))
-                } else {
-                    Capsule().fill(tint).frame(width: max(height, w * p))
-                }
+                Capsule().fill(Look.track)
+                Capsule().fill(Look.tint(soc)).frame(width: max(height, geo.size.width * p))
             }
         }
         .frame(height: height)
         .accessibilityElement()
         .accessibilityLabel("Batterie")
         .accessibilityValue(soc.map { "\(Int($0.rounded())) %" } ?? "inconnue")
-    }
-}
-
-/// Le bouton principal (« Y aller », « Régler le serveur ») : une capsule allumée plutôt qu'un aplat bleu.
-struct GlowButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
-            .background {
-                Capsule().fill(LinearGradient(colors: [Look.core(Look.charge), Look.charge], startPoint: .top, endPoint: .bottom))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 1))
-                    .glow(radius: configuration.isPressed ? 6 : 12)
-            }
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 1), value: configuration.isPressed)
     }
 }
 
@@ -198,4 +170,96 @@ enum Status {
 extension String {
     /// Première lettre en capitale (partagé par l'appli, les widgets et la montre).
     var capitalizedFirstLetter: String { prefix(1).uppercased() + dropFirst() }
+}
+
+// ---- la mise en page, une règle pour tous les écrans (demande d'Augustin du 10/12/2026 : « on fixe une règle et on
+// l'applique partout »). Le détail est dans ios/README.md, section « La mise en page ».
+extension Look {
+    /// La marge de l'écran, la même partout : titres, cartes, texte s'alignent sur elle.
+    static let margin: CGFloat = 20
+    /// Le retrait dans une carte : lignes, cases, texte.
+    static let inset: CGFloat = 16
+    /// La place des pictogrammes en tête de ligne (celle des listes d'iOS).
+    static let badge: CGFloat = 28
+    /// Le grand chiffre (batterie, coût du mois, charge, température de la clim) : appuyé plutôt que filiforme.
+    static func display(_ size: CGFloat = 58) -> Font { .system(size: size, weight: .semibold) }
+    /// L'unité d'un grand chiffre, sur la même ligne de base.
+    static let displayUnit = Font.system(size: 22, weight: .semibold)
+    /// Les pictogrammes : graisse normale, comme le texte qu'ils accompagnent.
+    static let iconWeight: Font.Weight = .regular
+}
+
+/// Un grand chiffre et son unité, sur la même ligne de base (batterie, coût du mois, charge).
+struct DisplayNumber: View {
+    let value: String
+    let unit: String
+    var size: CGFloat = 58
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(value).font(Look.display(size)).monospacedDigit().contentTransition(.numericText())
+            Text(unit).font(Look.displayUnit).foregroundStyle(Look.text2)
+        }
+    }
+}
+
+/// Le titre d'un onglet : en haut à gauche sur la marge, à la taille des grands titres d'iOS, au plus des boutons
+/// ronds à droite.
+struct PageTitle<Trailing: View>: View {
+    let text: String
+    @ViewBuilder var trailing: Trailing
+
+    init(_ text: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+        self.text = text
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(text).font(.largeTitle.weight(.bold)).lineLimit(1).minimumScaleFactor(0.8)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.top, 8)
+    }
+}
+
+/// Le pictogramme en tête d'une ligne, comme dans les listes d'iOS : le symbole, en bleu, sans cadre.
+struct RowBadge: View {
+    let icon: String
+    var body: some View {
+        Image(systemName: icon).font(.body).foregroundStyle(Look.accent)
+            .frame(width: Look.badge, height: Look.badge)
+    }
+}
+
+/// Une case d'une rangée de cases égales (mesures, chiffres du mois) : pictogramme, valeur et libellé, tout centré.
+struct StatCell: View {
+    let value: String
+    let label: String
+    var icon: String?
+
+    var body: some View {
+        VStack(spacing: 5) {
+            if let icon {
+                Image(systemName: icon).font(.body).foregroundStyle(.secondary).frame(height: 20)
+            }
+            Text(value).font(.title2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(label).font(.footnote).foregroundStyle(Look.text2).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8).padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension String {
+    /// Les phrases du serveur, à la française : un nombre ne se sépare jamais de son unité en fin de ligne
+    /// (« 2 °C » coupé après le 2, vu le 10/12/2026).
+    var unbreakable: String {
+        replacingOccurrences(of: #"(\d) (°C|%|km|kWh|kW|€|min|h\b|nuits?|jours?)"#, with: "$1\u{00A0}$2",
+                             options: .regularExpression)
+    }
 }

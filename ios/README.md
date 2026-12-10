@@ -50,7 +50,7 @@ sur le serveur et sur l'iPhone. L'appli n'accepte que HTTPS, sauf vers le Mac lu
 
 ## Construire
 
-Il faut un Mac avec Xcode 26 ou plus et un compte développeur Apple (l'équipe gratuite permet d'essayer sur ton
+Il faut un Mac avec Xcode 26 ou plus, un iPhone sous iOS 26 ou plus, et un compte développeur Apple (l'équipe gratuite permet d'essayer sur ton
 propre iPhone, avec ses limites : l'appli est à réinstaller au bout de 7 jours).
 
 ```bash
@@ -79,7 +79,85 @@ Identifiants des appareils : `xcrun devicectl list devices`.
 
 ## Le style
 
-Fond noir, blanc et gris pour tout, **une seule couleur, le bleu électrique** (`Look.charge`), toujours allumé
-(`.glow()`, `Neon`, `NeonDisc`, `GlowButton` dans `Shared/Look.swift`), jamais en aplat. Icônes blanches. Le rouge
-ne dit que le danger (batterie sous 20 %, trajet impossible sans recharger). La jauge est un tube du même bleu sur
-toute sa longueur, avec une floraison de lumière au niveau du %.
+Depuis le 10/12/2026, **le standard d'iOS 26, sans rien réinventer** (demande d'Augustin : « que tout utilisateur
+d'iPhone se sente dans un environnement connu », comme les applis d'Apple et de Tesla) :
+
+- **Les couleurs du système** (`Shared/Look.swift`) : le bleu d'iOS pour ce qui se touche (`Look.accent`) et pour
+  l'énergie (`Look.charge` : batterie, charge ; le vert détonnait à côté du bleu, retour d'Augustin), le vert d'iOS
+  pour les interrupteurs seulement (`Look.toggle`), le rouge pour le danger (batterie sous 20 %, trajet impossible). Le texte et les fonds sont ceux du système (étiquettes secondaire et tertiaire,
+  cartes des listes groupées). **Plus aucun halo** : `.glow()` ne fait plus rien, `Neon` et `NeonDisc` sont pleins.
+- **Le verre d'iOS 26 (Liquid Glass)** pour ce qui se touche seulement (`App/Glass.swift`) : commandes rondes de
+  l'accueil (teintées de bleu quand elles sont actives), bouton principal (verre teinté de bleu), boutons secondaires,
+  bulles des bornes sur la carte, barres d'onglets et d'outils (celles du système). Le contenu se pose sur les cartes
+  des listes groupées (`panel()`), arrondi de 26 points.
+- **Les composants du système** : grand titre et sous-titre de la barre de navigation sur chaque onglet (plus de
+  titre maison), boutons des barres d'outils (« + » des trajets, flèches du mois), feuilles d'iOS sans fond imposé.
+  **Bornes, Trajets, Bilan et Plus sont de vraies listes groupées d'iOS** (`List`, sections, en-têtes et pieds de
+  section du système, `SectionHeader` quand une précision s'aligne à droite) : plus de cartes maison.
+- **L'onglet Voiture, comme l'appli Tesla** : la voiture, la batterie, le mot du jour, les commandes rondes en verre,
+  puis des lignes simples posées sur le fond (`InfoRows` : charge en cours, climatisation et températures, ma borne,
+  prochain trajet, le mois, le compteur), pictogramme blanc à gauche, précision grise, valeur et chevron à droite,
+  filet fin qui commence au texte.
+- **La jauge de la batterie** : une piste grise, le niveau en bleu (rouge sous 20 %), le trait de la limite de charge.
+- **La voiture** : le rendu officiel posé sur un sol éclairé comme un plateau de showroom (projecteur neutre, dégradé
+  elliptique), une ombre de contact sous les pneus et un reflet net près du sol qui s'efface (45 % de sa hauteur,
+  62 % d'opacité au départ). Avant, le reflet d'une voiture sombre se perdait dans le noir.
+- **L'icône** (`Icone/generer.swift`) : noire, l'éclair blanc centré avec sa lueur bleue (gardée telle quelle à la
+  demande d'Augustin du 10/12/2026 : une version bleue à la manière de Mail a été essayée, puis abandonnée).
+
+## La mise en page
+
+Une règle pour tous les écrans (10/12/2026), tenue par `Shared/Look.swift` : on ne règle pas un écran à part.
+
+1. **Une marge** : 20 points de chaque côté (`Look.margin`), comme les listes groupées d'iOS.
+2. **Le titre d'un onglet** : celui de la barre de navigation d'iOS (`.navigationTitle`, grand titre qui se replie
+   au défilement), un sous-titre au besoin (`.navigationSubtitle`), les boutons dans la barre (`.toolbar`).
+3. **Un grand chiffre** (`DisplayNumber`, `Look.display`) : la batterie, le coût du mois, la charge, la température
+   de la clim. Demi-gras, 58 points, son unité en plus petit sur la même ligne de base ; un chiffre secondaire
+   (l'autonomie) à droite, sur la même ligne de base.
+4. **Une rangée de cases égales** (`StatCell`) : tout est centré, pictogramme gris, valeur et libellé.
+5. **Une ligne de liste** : le symbole en bleu sans cadre (`RowBadge`, 28 points), le texte à gauche, la valeur à
+   droite en chiffres à chasse fixe, le chevron tout à droite. Retrait de 16 points dans une carte (`Look.inset`).
+6. **Les pictogrammes** : SF Symbols, graisse normale, en bleu dans les listes, en blanc sur le verre.
+7. **Le titre d'une section** (`SectionTitle`) : `title3` gras, une précision grise à droite au besoin.
+8. **Les barres** (recharges, conso par température) : toute la largeur de la ligne, la même échelle pour toutes.
+9. **Le texte venu du serveur** passe par `.unbreakable` : un nombre ne se sépare jamais de son unité en fin de ligne.
+
+L'icône se refait avec `swift ios/Icone/generer.swift ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png` :
+carré plein sans transparence (iOS arrondit lui-même), fond noir, l'éclair blanc centré sur sa boîte, sa lueur bleue.
+
+## Sans ouvrir l'appli (10/12/2026)
+
+Plus, « Sans ouvrir l'appli », chaque chose se coupe :
+
+- **Trajet en direct** (allumé) : en roulant, le % et une seule ligne, la plus utile, choisie par le serveur
+  (« Arrivée à Chamrousse vers 18 h 40 avec 42 % », l'arrêt conseillé, la borne fiable la plus proche, de quoi rentrer).
+  Écran verrouillé, Dynamic Island ; la petite taille (`supplementalActivityFamilies`) sert à la montre (Smart Stack)
+  et à CarPlay sur iOS 26. `Widgets/TripLiveActivity.swift`, `Shared/TripActivity.swift`.
+- **Charge en direct** (allumée) : la même chose pendant une charge.
+- **Batterie sur l'icône** (éteinte) : le % dans la pastille (un nombre seul). iOS demande la permission des pastilles.
+- **Relevé serré en roulant** (réglage du serveur) : toutes les 5 min quand la voiture est éveillée, sinon 30.
+
+Qui tient tout ça à jour : l'appli quand elle relève (ouverture, relevé en arrière-plan d'iOS au plus tôt toutes les
+20 min), et **le serveur, appli fermée, par les notifications d'Apple** (`App/Push.swift` donne au serveur le jeton de
+l'appareil, ceux des activités et celui des widgets, `Widgets/Controls.swift`, `WidgetPush`). Il faut pour ça
+l'autorisation « Push Notifications » sur l'identifiant de l'appli (Xcode l'ajoute s'il est connecté au compte de
+l'équipe) et une clé APNs sur le serveur (`chargeplan/apns.py`). Sans compte connecté dans Xcode :
+`EL_PUSH_VARIANT = -sans-push` dans `Config/Signing.local.xcconfig`, tout le reste marche ; ou, comme sur le Mac
+d'Augustin depuis le 10/12/2026, des profils de développement faits sur developer.apple.com (avec « Push
+Notifications » sur l'identifiant de l'appli et des widgets) et `EL_APP_SIGN_STYLE = Manual`, `EL_APP_PROFILE`,
+`EL_WIDGETS_SIGN_STYLE`, `EL_WIDGETS_PROFILE` dans ce même fichier (la montre reste en automatique).
+
+Ailleurs dans iOS :
+
+- **Centre de contrôle, écran verrouillé, bouton Action** : les commandes « Batterie » (le %, ouvre l'appli),
+  « Clim », « Feux » (`Widgets/Controls.swift`). Les commandes demandent un iPhone déverrouillé.
+- **Siri et Raccourcis** (`Shared/Intents.swift`, `App/Shortcuts.swift`) : « Batterie de la voiture avec Électron
+  libre », « Lance la clim avec Électron libre », « Arrête la clim... », « Retrouve la voiture... » (feux, jamais le
+  klaxon), « Je prends la voiture avec Électron libre » : le serveur relève de près pendant 30 min. À poser dans une
+  automatisation de Raccourcis « quand CarPlay se connecte » pour que le trajet en direct démarre plus tôt.
+
+iOS 26 au minimum depuis le 10/12/2026 (widgets tenus à jour par le serveur, barre d'onglets d'iOS 26).
+
+Essais dans le simulateur : mode démo (adresse `demo`) ; avec `demoTrajet` à vrai dans les réglages du groupe
+d'applis, le mode démo roule (trajet en direct).

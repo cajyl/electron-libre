@@ -1,5 +1,7 @@
 import ActivityKit
+import BackgroundTasks
 import Foundation
+import UserNotifications
 import UIKit
 import Observation
 import WidgetKit
@@ -8,6 +10,9 @@ import WidgetKit
 @MainActor
 @Observable
 final class Store {
+    /// Un seul état pour l'appli, le réveil discret du serveur et les raccourcis.
+    static let shared = Store()
+
     var glance: Glance? = Server.cached
     var error: String?
     var loading = false
@@ -67,8 +72,21 @@ final class Store {
         return !(Server.key ?? "").isEmpty || url.contains("localhost") || url.contains("127.0.0.1")
     }
 
+    /// La relève en cours : à l'ouverture, le lancement et le retour au premier plan la demandent en même temps ;
+    /// la seconde attend la première au lieu de partir à côté, et une réponse en retard n'efface plus une réponse
+    /// plus récente (10/12/2026 : bandeau d'erreur resté affiché sous des données à jour).
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+
     func refresh() async {
         guard configured else { return }
+        if let running = refreshing { return await running.value }
+        let t = Task { await fetchGlance() }
+        refreshing = t
+        await t.value
+        refreshing = nil
+    }
+
+    private func fetchGlance() async {
         loading = true
         defer { loading = false }
         do {
@@ -76,11 +94,49 @@ final class Store {
             glance = g
             error = nil
             syncLiveActivity(g)
+            updateBadge(g)
             WidgetCenter.shared.reloadAllTimelines()
             PhoneLink.shared.send(g)  // la montre reçoit la voiture par l'iPhone
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    // ---- la pastille de l'icône : le % de la batterie, sans le signe (iOS n'y met que des nombres). Demande
+    // d'Augustin du 10/12/2026. Elle suit la voiture quand l'iPhone relève : à l'ouverture, et en arrière-plan quand
+    // iOS le permet ; la tenir à jour en continu demandera les notifications d'Apple poussées par le serveur.
+    static let badgeKey = "badge"
+    static var badgeOn: Bool { UserDefaults.standard.bool(forKey: badgeKey) }
+
+    func updateBadge(_ g: Glance?) {
+        guard Self.badgeOn, let soc = g?.car.soc else { return }
+        UNUserNotificationCenter.current().setBadgeCount(max(0, Int(soc.rounded())))
+    }
+    // (appli fermée, c'est le serveur qui pose la pastille par les notifications d'Apple, s'il a sa clé)
+
+    /// Le réglage de Plus : on demande à iOS le droit de poser une pastille (rien d'autre), puis on la pose.
+    func badgeChanged(_ on: Bool) async {
+        let center = UNUserNotificationCenter.current()
+        guard on else { try? await center.setBadgeCount(0); await Push.shared.sync(); return }
+        let ok = (try? await center.requestAuthorization(options: [.badge])) ?? false
+        guard ok else {
+            UserDefaults.standard.set(false, forKey: Self.badgeKey)
+            toast = "Pastille refusée par iOS : Réglages, Notifications, Électron libre, Pastilles."
+            return
+        }
+        updateBadge(glance)
+        Self.scheduleBackgroundRefresh()
+        await Push.shared.sync()  // le serveur la tiendra à jour appli fermée
+    }
+
+    // ---- le relevé en arrière-plan : iOS le lance quand il veut (souvent toutes les heures ou moins pour une appli
+    // ouverte chaque jour), jamais avant 20 min
+    nonisolated static let backgroundTaskID = (Bundle.main.bundleIdentifier ?? "com.cajyl.electronlibre") + ".releve"
+
+    nonisolated static func scheduleBackgroundRefresh() {
+        let r = BGAppRefreshTaskRequest(identifier: backgroundTaskID)
+        r.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
+        try? BGTaskScheduler.shared.submit(r)
     }
 
     func setLimit(_ pct: Int) async {
@@ -141,11 +197,16 @@ final class Store {
         } catch { toast = error.localizedDescription }
     }
 
-    // ---- activité en direct : démarrée et tenue à jour tant que l'appli est ouverte ; la mise à jour poussée par
-    // le serveur (notifications Apple) viendra ensuite
+    // ---- activités en direct (charge, trajet) : l'appli les ouvre et les tient à jour quand elle relève ; appli
+    // fermée, c'est le serveur qui le fait (notifications d'Apple). Chacune se coupe dans Plus.
     private func syncLiveActivity(_ g: Glance) {
+        syncCharge(g)
+        syncTrip(g)
+    }
+
+    private func syncCharge(_ g: Glance) {
         let running = Activity<ChargeAttributes>.activities
-        guard let c = g.charge, g.car.charging == true || g.car.plugged == true else {
+        guard Push.liveCharge, let c = g.charge, g.car.charging == true || g.car.plugged == true else {
             for a in running { Task { await a.end(nil, dismissalPolicy: .default) } }
             return
         }
@@ -156,8 +217,32 @@ final class Store {
         if let a = running.first {
             Task { await a.update(content) }
         } else if ActivityAuthorizationInfo().areActivitiesEnabled {
-            _ = try? Activity.request(attributes: ChargeAttributes(station: c.station ?? "Borne", dc: c.dc ?? false),
-                                      content: content)
+            // avec un jeton : le serveur pourra la tenir à jour appli fermée (sans notifications d'Apple, sans jeton)
+            Self.request(ChargeAttributes(station: c.station ?? "Borne", dc: c.dc ?? false), content, kind: "charge")
         }
+    }
+
+    private func syncTrip(_ g: Glance) {
+        let running = Activity<TripAttributes>.activities
+        guard Push.liveTrip, let d = g.drive, g.car.plugged != true else {
+            for a in running { Task { await a.end(nil, dismissalPolicy: .default) } }
+            return
+        }
+        let state = TripAttributes.ContentState(d, soc: g.car.soc ?? 0, range: g.car.range_km)
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(20 * 60))
+        if let a = running.first {
+            Task { await a.update(content) }
+        } else if ActivityAuthorizationInfo().areActivitiesEnabled {
+            Self.request(TripAttributes(name: g.name, startSOC: d.start_soc ?? state.soc), content, kind: "trip")
+        }
+    }
+
+    /// Une activité abonnée au canal du serveur (il la tient à jour appli fermée), sinon avec un jeton, sinon sans.
+    private static func request<A: ActivityAttributes>(_ attributes: A, _ content: ActivityContent<A.ContentState>,
+                                                       kind: String) {
+        if !Server.isDemo, let ch = Push.channel(kind),
+           (try? Activity.request(attributes: attributes, content: content, pushType: .channel(ch))) != nil { return }
+        if !Server.isDemo, (try? Activity.request(attributes: attributes, content: content, pushType: .token)) != nil { return }
+        _ = try? Activity.request(attributes: attributes, content: content, pushType: nil)
     }
 }

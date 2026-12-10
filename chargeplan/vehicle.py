@@ -2,7 +2,8 @@
 
 Fournisseurs :
 - `renault` : API My Renault via la bibliothèque open source renault-api (non officielle) ;
-- `manual`  : tu saisis le % toi-même (`chargeplan set-soc 16`), utile pour tester ou en secours.
+- `manual`  : tu saisis le % toi-même (`chargeplan set-soc 16`), utile pour tester ou en secours ;
+- `demo`    : une voiture fictive qui vit toute seule (`chargeplan/demo.py`), pour essayer sans voiture.
 Pour d'autres marques, il suffit d'ajouter une classe avec `async fetch() -> VehicleState`
 (Smartcar, High Mobility, Tesla Fleet API...).
 """

@@ -6,6 +6,10 @@ struct MoreView: View {
     @Environment(Store.self) private var store
     @State private var error: String?
     @AppStorage("faceid") private var faceID = false
+    @AppStorage(Store.badgeKey) private var badge = false
+    @AppStorage(Push.liveChargeKey) private var liveCharge = true
+    @AppStorage(Push.liveTripKey) private var liveTrip = true
+    @State private var settings: ServerSettings?
 
     static let groups: [(key: String, title: String, icon: String)] = [
         ("batterie", "Batterie et trajets", "battery.75percent"),
@@ -21,34 +25,78 @@ struct MoreView: View {
 
     var body: some View {
         NavigationStack {
+            // la liste groupée des Réglages d'iOS, telle quelle (refonte du 10/12/2026 : « le standard partout »)
             List {
                 Section {
                     Button { store.showSettings = true } label: {
-                        Row(icon: "server.rack", title: "Serveur et clé", sub: serverLine)
-                    }
-                }
-                if FaceLock.available {
-                    Section {
-                        Toggle(isOn: $faceID) {
-                            Row(icon: "faceid", title: "Verrouiller avec Face ID", sub: "À chaque ouverture : l'appli lance la clim et fait klaxonner")
+                        LabeledContent {
+                            Text(serverLine).lineLimit(1).foregroundStyle(.secondary)
+                        } label: {
+                            Label("Serveur et clé", systemImage: "server.rack")
                         }
-                        .tint(Look.charge)
-                    } footer: {
-                        Text("Le code de l'iPhone sert de secours.")
                     }
+                    .foregroundStyle(.primary)
+                }
+                Section {
+                    Toggle(isOn: $liveTrip) {
+                        Label { Line("Trajet en direct", "En roulant : le %, et l'arrivée ou l'arrêt conseillé") }
+                            icon: { Image(systemName: "car.side") }
+                    }
+                    .onChange(of: liveTrip) { _, _ in Task { await Push.shared.prefsChanged() } }
+                    Toggle(isOn: $liveCharge) {
+                        Label { Line("Charge en direct", "Le %, l'objectif et l'heure limite") }
+                            icon: { Image(systemName: "bolt") }
+                    }
+                    .onChange(of: liveCharge) { _, _ in Task { await Push.shared.prefsChanged() } }
+                    Toggle(isOn: $badge) {
+                        Label { Line("Batterie sur l'icône", "Le % dans la pastille de l'appli") }
+                            icon: { Image(systemName: "app.badge") }
+                    }
+                    .onChange(of: badge) { _, on in Task { await store.badgeChanged(on) } }
+                    if let st = settings {
+                        Toggle(isOn: Binding(get: { st.poll_driving }, set: { v in Task { await setTight(v) } })) {
+                            Label {
+                                Line("Relevé serré en roulant",
+                                     "Toutes les \(Fmt.num(st.poll_minutes["eveillee"] ?? 5)) min voiture éveillée, sinon \(Fmt.num(st.poll_minutes["repos"] ?? 30))")
+                            } icon: { Image(systemName: "gauge.with.dots.needle.67percent") }
+                        }
+                    }
+                } header: {
+                    Text("Sans ouvrir l'appli")
+                } footer: {
+                    Text(liveNote)
+                }
+                Section {
+                    if FaceLock.available {
+                        Toggle(isOn: $faceID) {
+                            Label { Line("Verrouiller avec Face ID", "L'appli lance la clim et fait klaxonner") }
+                                icon: { Image(systemName: "faceid") }
+                        }
+                    }
+                    Label { Line("Siri et raccourcis", "« Batterie de la voiture avec Électron libre », la clim, les feux") }
+                        icon: { Image(systemName: "mic") }
+                } header: {
+                    Text("Cet iPhone")
+                } footer: {
+                    Text((FaceLock.available ? "Pour Face ID, le code de l'iPhone sert de secours. " : "")
+                         + "Le Centre de contrôle et le bouton Action proposent aussi la batterie, la clim et les feux.")
                 }
                 Section("Notifications") {
-                    ForEach(Self.groups, id: \.key) { g in
-                        let items = notifs.wrappedValue.filter { $0.group == g.key }
-                        if !items.isEmpty {
-                            NavigationLink {
-                                NotifGroupView(title: g.title, notifs: notifs, group: g.key)
+                    let groups = Self.groups.filter { g in notifs.wrappedValue.contains { $0.group == g.key } }
+                    ForEach(groups, id: \.key) { g in
+                        NavigationLink {
+                            NotifGroupView(title: g.title, notifs: notifs, group: g.key)
+                        } label: {
+                            LabeledContent {
+                                Text(summary(notifs.wrappedValue.filter { $0.group == g.key })).foregroundStyle(.secondary)
                             } label: {
-                                Row(icon: g.icon, title: g.title, sub: summary(items))
+                                Label(g.title, systemImage: g.icon)
                             }
                         }
                     }
-                    if let error { Notice(text: error) }
+                    if groups.isEmpty {
+                        Text(error ?? "Chargement des notifications…").foregroundStyle(.secondary)
+                    }
                 }
                 if !Server.isDemo {
                     Section {
@@ -63,17 +111,31 @@ struct MoreView: View {
                     }
                 }
                 Section {
-                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
+                    LabeledContent("Version",
+                                   value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
                 } footer: {
                     Text("Électron libre, un projet du lab cajyl, édité par Cape Pebble. Le serveur reste chez toi.")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.black)
             .navigationTitle("Plus")
+            .toggleStyle(SwitchToggleStyle(tint: Look.toggle))  // le vert des interrupteurs d'iOS
             .task(id: store.epoch) { await load() }
             .refreshable { await load() }
         }
+    }
+
+    /// Ce qui suit la voiture appli fermée dépend du serveur : avec sa clé d'Apple, tout ; sans, seulement quand
+    /// l'iPhone relève (ouverture, et de temps en temps en arrière-plan quand iOS le permet).
+    private var liveNote: String {
+        if Server.isDemo { return "En démo, rien ne part vers le serveur." }
+        guard let p = Push.shared.status else { return "Sur l'écran verrouillé, la Dynamic Island, la montre et CarPlay." }
+        return p.ready
+            ? "Ton serveur les tient à jour, appli fermée. Le serveur relève la voiture plus souvent quand elle est éveillée."
+            : "Ils se mettent à jour quand l'appli relève. Appli fermée, il faut la clé d'Apple sur ton serveur (voir le guide)."
+    }
+
+    private func setTight(_ on: Bool) async {
+        do { settings = try await API().settings(pollDriving: on) } catch { store.toast = error.localizedDescription }
     }
 
     private var serverLine: String {
@@ -89,35 +151,32 @@ struct MoreView: View {
 
     private func web(_ title: String, _ icon: String, _ sub: String, _ path: String) -> some View {
         Link(destination: URL(string: Server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/#/" + path) ?? URL(string: "about:blank")!) {
-            HStack {
-                Row(icon: icon, title: title, sub: sub)
-                Spacer(minLength: 8)
-                Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Look.text3)
+            LabeledContent {
+                Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            } label: {
+                Label { Line(title, sub) } icon: { Image(systemName: icon) }
             }
         }
+        .foregroundStyle(.primary)
     }
 
     private func load() async {
         guard store.configured else { return }
         do { try await store.loadNotifs(); error = nil } catch { if store.notifs == nil { self.error = error.localizedDescription } }
+        settings = try? await API().settings()
+        if !Server.isDemo { Push.shared.status = try? await API().pushStatus() }
     }
 }
 
-/// Une ligne de réglage : l'icône blanche dans un rond cerné d'un filet, sans vignette de couleur (comme Coulée).
-private struct Row: View {
-    let icon: String
+/// Un titre et sa précision, comme les réglages d'iOS (le sous-titre en gris, plus petit).
+private struct Line: View {
     let title: String
-    var sub: String?
-
+    let sub: String
+    init(_ title: String, _ sub: String) { self.title = title; self.sub = sub }
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 14, weight: .regular)).foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .overlay(Circle().strokeBorder(Look.hairline, lineWidth: 1))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(.white)
-                if let sub { Text(sub).font(.footnote).foregroundStyle(Look.text2).lineLimit(1) }
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(sub).font(.footnote).foregroundStyle(.secondary)
         }
     }
 }
@@ -139,17 +198,14 @@ struct NotifGroupView: View {
                             Text(n.help).font(.footnote).foregroundStyle(Look.text2)
                         }
                     }
-                    .tint(Look.charge)
                 }
             } footer: {
                 Text(error ?? "Ce que tu veux recevoir, et quand. Tout le reste se tait. Les rappels que tu demandes toi-même partent toujours.")
-                    .foregroundStyle(error == nil ? Look.text3 : .white)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toggleStyle(SwitchToggleStyle(tint: Look.toggle))
         .sensoryFeedback(.selection, trigger: notifs)
     }
 

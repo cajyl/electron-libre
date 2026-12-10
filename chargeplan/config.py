@@ -24,6 +24,8 @@ DEFAULTS = {
         "renault": {"locale": "fr_FR", "vin": None},
         "poll_minutes": 30,
         "poll_minutes_charging": 10,
+        # voiture éveillée (données de moins de 15 min) ou « je prends la voiture » : toutes les 5 min (0 : jamais)
+        "poll_minutes_driving": 5,
     },
     "home": {"address": None, "lat": None, "lon": None, "charger_kw": None, "charge_limit_pct": 80,
              "tariff": None},
@@ -73,6 +75,8 @@ DEFAULTS = {
     "irve": {"datasets": None, "urls": {}, "dynamic_minutes": 60, "dynamic_minutes_active": 15, "static_hour": 4},
     "api": {"host": "0.0.0.0", "port": 8080, "token": None, "public_url": None},
     "networks_file": None,
+    # notifications d'Apple : pastille, widgets et activités en direct appli fermée (voir chargeplan/apns.py)
+    "apns": {"key_id": None, "team_id": None, "key_file": None},
 }
 
 
@@ -155,6 +159,8 @@ def load_config(path: str | None = None) -> Config:
         ("notify", "topic"): "CHARGEPLAN_NTFY_TOPIC",
         ("notify", "token"): "CHARGEPLAN_NTFY_TOKEN",
         ("api", "token"): "CHARGEPLAN_API_TOKEN",
+        ("apns", "key_id"): "CHARGEPLAN_APNS_KEY_ID",
+        ("apns", "team_id"): "CHARGEPLAN_APNS_TEAM_ID",
     }
     for (sect, key), var in env.items():
         if os.environ.get(var):

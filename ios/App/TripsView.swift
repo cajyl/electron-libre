@@ -10,38 +10,37 @@ struct TripsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle("À venir")
-                        if let d = store.trips {
-                            if d.trips.isEmpty {
-                                Plate { Text("Aucun grand trajet prévu. Ajoute-le dans ton calendrier « Charge Voiture » : je prépare la batterie et le préchauffage.")
-                                    .font(.subheadline).foregroundStyle(Look.text2) }
-                            } else {
-                                VStack(spacing: 10) { ForEach(d.trips) { TripCard(t: $0) } }
-                            }
-                        } else if error == nil {
-                            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            List {
+                Section {
+                    if let d = store.trips {
+                        if d.trips.isEmpty {
+                            Text("Aucun grand trajet prévu. Ajoute-le dans ton calendrier « Charge Voiture » : je prépare la batterie et le préchauffage.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(d.trips) { TripCard(t: $0) }
                         }
+                    } else if error == nil {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                     }
-                    if let f = store.trips?.forecast, f.points.count > 1 {
-                        VStack(alignment: .leading, spacing: 12) {
-                            SectionTitle("Batterie prévue", trailing: f.pct_per_day.map { "\(Fmt.num($0, 1)) % par jour" })
-                            ForecastCard(f: f)
-                        }
-                    }
-                    if let error { Notice(text: error) }
+                } header: {
+                    Text("À venir")
+                } footer: {
                     if store.trips?.calendar_connected == true {
                         Text("Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.")
-                            .font(.footnote).foregroundStyle(Look.text3)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 30)
+                if let f = store.trips?.forecast, f.points.count > 1 {
+                    Section {
+                        ForecastCard(f: f)
+                    } header: {
+                        SectionHeader("Batterie prévue", trailing: f.pct_per_day.map { "\(Fmt.num($0, 1)) % par jour" })
+                    } footer: {
+                        if let b = f.basis { Text(b.capitalizedFirst + ", plus les grands trajets connus.") }
+                    }
+                }
+                if let error { Section { Notice(text: error) } }
             }
             .navigationTitle("Trajets")
-            .background(Color.black)
             .toolbar {
                 if !Server.isDemo, let u = URL(string: Server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/#/trajets") {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -83,18 +82,19 @@ private struct TripCard: View {
     let t: TripItem
     var body: some View {
         let v = Verdict.label(t)
-        Plate {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.body.weight(.semibold))
                 Spacer()
                 Pill(text: v.0, color: v.1)
             }
-            Text(sub).font(.subheadline).foregroundStyle(Look.text2)
-            if let h = t.headline { Text(h).font(.subheadline) }
+            Text(sub.unbreakable).font(.subheadline).foregroundStyle(.secondary)
+            if let h = t.headline { Text(h.unbreakable).font(.subheadline) }
             if t.needs_place {
                 Notice(text: "Lieu deviné : précise l'adresse dans l'appli web.", systemImage: "mappin.and.ellipse")
             }
         }
+        .padding(.vertical, 4)
     }
 
     private var title: String {
@@ -118,67 +118,51 @@ private struct ForecastCard: View {
     var body: some View {
         let pts = f.points.compactMap { p in Fmt.date(p.t).map { (d: $0, soc: p.soc) } }
         let cb = Fmt.date(f.charge_by)
-        Plate {
+        VStack(alignment: .leading, spacing: 8) {
             // avant le moment de recharger : plein ; après (si on ne recharge pas) : pointillé pâle
             let before = pts.filter { cb == nil || $0.d <= cb! }
             let after = cb == nil ? [] : pts.filter { $0.d >= cb! }
-            // les deux graphiques (halo et trait) sur la même échelle de temps, sinon le halo se décale
             let domain = (pts.first?.d ?? .now)...(pts.last?.d ?? .now.addingTimeInterval(86400))
-            ZStack {
-                // le halo du trait : le même graphique, le trait seul, flouté dessous (mêmes axes, invisibles)
-                Chart {
-                    ForEach(Array(before.enumerated()), id: \.offset) { _, p in
-                        LineMark(x: .value("Jour", p.d), y: .value("%", p.soc))
-                            .foregroundStyle(Look.charge)
-                            .lineStyle(StrokeStyle(lineWidth: 5, lineCap: .round))
-                            .interpolationMethod(.monotone)
-                    }
+            Chart {
+                ForEach(Array(before.enumerated()), id: \.offset) { _, p in
+                    AreaMark(x: .value("Jour", p.d), y: .value("%", p.soc))
+                        .foregroundStyle(LinearGradient(colors: [Look.charge.opacity(0.22), .clear], startPoint: .top, endPoint: .bottom))
+                        .interpolationMethod(.monotone)
+                    LineMark(x: .value("Jour", p.d), y: .value("%", p.soc), series: .value("Partie", "avant"))
+                        .foregroundStyle(Look.charge)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .interpolationMethod(.monotone)
                 }
-                .modifier(ForecastAxes(hidden: true, domain: domain))
-                .blur(radius: 6)
-                .opacity(0.8)
-                .accessibilityHidden(true)
-                Chart {
-                    ForEach(Array(before.enumerated()), id: \.offset) { _, p in
-                        AreaMark(x: .value("Jour", p.d), y: .value("%", p.soc))
-                            .foregroundStyle(LinearGradient(colors: [Look.charge.opacity(0.26), .clear], startPoint: .top, endPoint: .bottom))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Jour", p.d), y: .value("%", p.soc), series: .value("Partie", "avant"))
-                            .foregroundStyle(Look.charge)
-                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .interpolationMethod(.monotone)
-                    }
-                    ForEach(Array(([before.last].compactMap { $0 } + after).enumerated()), id: \.offset) { _, p in
-                        LineMark(x: .value("Jour", p.d), y: .value("%", p.soc), series: .value("Partie", "après"))
-                            .foregroundStyle(.white.opacity(0.3))
-                            .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [2, 5]))
-                            .interpolationMethod(.monotone)
-                    }
-                    if let floor = f.floor {
-                        RuleMark(y: .value("Seuil", floor))
-                            .foregroundStyle(.white.opacity(0.35))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                    }
-                    if let cb {
-                        RuleMark(x: .value("Recharger", cb))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .annotation(position: .top, alignment: .center) {
-                                Text(adviseText).font(.caption2.weight(.semibold)).foregroundStyle(.white)
-                            }
-                    }
-                    ForEach(Array(f.trips.enumerated()), id: \.offset) { _, t in
-                        if let d = Fmt.date(t.t), let s = t.soc_before {
-                            PointMark(x: .value("Trajet", d), y: .value("%", s))
-                                .foregroundStyle(.white)
-                                .annotation(position: .top) { Text(t.title).font(.caption2).foregroundStyle(Look.text2) }
+                ForEach(Array(([before.last].compactMap { $0 } + after).enumerated()), id: \.offset) { _, p in
+                    LineMark(x: .value("Jour", p.d), y: .value("%", p.soc), series: .value("Partie", "après"))
+                        .foregroundStyle(Color.secondary)
+                        .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [2, 5]))
+                        .interpolationMethod(.monotone)
+                }
+                if let floor = f.floor {
+                    RuleMark(y: .value("Seuil", floor))
+                        .foregroundStyle(Look.red.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                }
+                if let cb {
+                    RuleMark(x: .value("Recharger", cb))
+                        .foregroundStyle(Color.secondary)
+                        .annotation(position: .top, alignment: .center) {
+                            Text(adviseText).font(.caption2.weight(.semibold)).foregroundStyle(.primary)
                         }
+                }
+                ForEach(Array(f.trips.enumerated()), id: \.offset) { _, t in
+                    if let d = Fmt.date(t.t), let s = t.soc_before {
+                        PointMark(x: .value("Trajet", d), y: .value("%", s))
+                            .foregroundStyle(.white)
+                            .annotation(position: .top) { Text(t.title).font(.caption2).foregroundStyle(.secondary) }
                     }
                 }
-                .modifier(ForecastAxes(hidden: false, domain: domain))
             }
+            .modifier(ForecastAxes(hidden: false, domain: domain))
             .frame(height: 180)
-            if let b = f.basis { Text(b.capitalizedFirst + ", plus les grands trajets connus.").font(.footnote).foregroundStyle(Look.text3) }
         }
+        .padding(.vertical, 8)
         .environment(\.locale, Locale(identifier: "fr_FR"))
     }
 

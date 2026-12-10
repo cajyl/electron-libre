@@ -48,8 +48,12 @@ def test_un_telephone_ne_relie_rien_et_le_dernier_proprietaire_reste(client, svc
     owner = client.post("/api/v1/welcome", json={"name": "Chrome sur Mac"}).json()["key"]
     phone = devices.add(svc.con, "iPhone")
     assert client.post("/api/v1/pairing", headers=bearer(phone)).status_code == 403
-    ids = {d["name"]: d["id"] for d in client.get("/api/v1/devices", headers=bearer(owner)).json()}
+    listed = client.get("/api/v1/devices", headers=bearer(owner)).json()
+    ids = {d["name"]: d["id"] for d in listed}
     me, other = ids["Chrome sur Mac"], ids["iPhone"]
+    # « Cet appareil » : celui qui demande, et lui seul ; la clé principale n'est aucun d'eux
+    assert {d["name"]: d["current"] for d in listed} == {"Chrome sur Mac": True, "iPhone": False}
+    assert not any(d["current"] for d in client.get("/api/v1/devices", headers=bearer(MASTER)).json())
     assert client.delete(f"/api/v1/devices/{me}", headers=bearer(owner)).status_code == 409   # pas de porte fermée
     assert client.delete(f"/api/v1/devices/{other}", headers=bearer(owner)).status_code == 200
     assert client.get("/api/prefs", headers=bearer(phone)).status_code == 401
@@ -130,3 +134,11 @@ def test_noms_surs_pour_l_accueil():
     for h in ("piege.exemple", "ts.net.piege.exemple", "local.piege.exemple", "nas.lan", "", "exemple.com:8080"):
         assert not security.is_trusted_host(h), h
     assert security.is_trusted_host("ev.mondomaine.fr", {"ev.mondomaine.fr"})
+
+
+def test_le_qr_code_se_redimensionne_sans_etre_rogne():
+    # jusqu'au 9/12/2026 : 270 points fixes sans viewBox, réduits par le CSS, droite et bas coupés, illisible
+    import re
+    svg = devices.qr_svg("https://exemple.lan/#/relier?c=" + "x" * 32)
+    w, h = re.search(r'<svg width="(\d+)" height="(\d+)"', svg).groups()
+    assert w == h and f'viewBox="0 0 {w} {h}"' in svg

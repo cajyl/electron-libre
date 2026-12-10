@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 
 from .service import Service
@@ -32,14 +33,26 @@ async def _every(name: str, seconds_fn, fn):
         await asyncio.sleep(seconds_fn())
 
 
+async def vehicle_loop(svc: Service):
+    """Le relevé de la voiture à rythme variable (`drive.poll_minutes`) : 30 min au repos, 10 branchée, 5 éveillée.
+    Le rythme est revu chaque demi-minute : « je prends la voiture » ou un réveil vu par un autre relevé prennent
+    effet tout de suite, sans attendre la fin d'une longue attente."""
+    from . import drive
+    last = None
+    while True:
+        due = last is None or time.monotonic() - last >= 60 * drive.poll_minutes(svc)
+        if due:
+            last = time.monotonic()
+            try:
+                log.info("voiture : %s", _summary(await svc.poll_vehicle()))
+            except Exception:  # noqa: BLE001
+                log.exception("tâche voiture")
+        await asyncio.sleep(30)
+
+
 async def run_jobs(svc: Service):
     v = svc.cfg["vehicle"]
     i = svc.cfg["irve"]
-
-    def vehicle_interval():
-        st = svc.soc_now()[1]
-        fast = st is not None and st.plugged
-        return 60 * (v["poll_minutes_charging"] if fast else v["poll_minutes"])
 
     def static_interval():
         now = datetime.now(svc.tz)
@@ -68,7 +81,7 @@ async def run_jobs(svc: Service):
         _every("conso", lambda: 24 * 3600, svc.daily_tick),
     ]
     if v["provider"] != "manual":
-        tasks.append(_every("voiture", vehicle_interval, svc.poll_vehicle))
+        tasks.append(vehicle_loop(svc))
         tasks.append(_every("historique des charges", lambda: 6 * 3600, svc.import_charge_history))
     # import statique au démarrage si la base est vide, puis chaque nuit
     empty = svc.con.execute("SELECT COUNT(*) FROM station").fetchone()[0] == 0

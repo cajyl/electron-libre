@@ -16,11 +16,16 @@ struct RootView: View {
             .onChange(of: store.goTo) { _, t in  // une ligne du tableau de bord ouvre son onglet
                 if let t { tab = t; store.goTo = nil }
             }
+            #if DEBUG
+            // captures du simulateur : `simctl launch … -ouvrirOnglet bilan` ouvre directement un onglet
+            .onAppear {
+                if let t = UserDefaults.standard.string(forKey: "ouvrirOnglet").flatMap(AppTab.init(rawValue:)) { tab = t }
+            }
+            #endif
             .overlay(alignment: .top) { Toast() }
             .sheet(isPresented: $showCharge) {
                 ChargeSheet().environment(store)
                     .presentationDetents([.medium, .large])
-                    .presentationBackground(.ultraThinMaterial)
             }
             .sheet(isPresented: $store.showSettings) { SettingsView().environment(store) }
             .confirmationDialog(pairTitle, isPresented: Binding(get: { store.pendingPair != nil && !store.locked },
@@ -60,7 +65,7 @@ struct RootView: View {
         }
         if #available(iOS 26.1, *) {
             view
-                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabBarMinimizeBehavior(.never)  // toujours là : l'onglet Voiture tient sur un écran (10/12/2026)
                 .tabViewBottomAccessory(isEnabled: band) { ChargeBand { showCharge = true } }
         } else {
             // avant iOS 26.1 : le même bandeau, posé au-dessus de la barre d'onglets
@@ -123,8 +128,7 @@ struct ChargeSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let g = store.glance, let c = g.charge {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(Fmt.num(g.car.soc)).font(.system(size: 64, weight: .thin)).monospacedDigit()
-                            Text("%").font(.title2.weight(.light)).foregroundStyle(Look.text2)
+                            DisplayNumber(value: Fmt.num(g.car.soc), unit: "%")
                             Spacer()
                             if let p = g.car.power_kw, g.car.charging == true {
                                 Text("\(Fmt.num(p, p < 10 ? 1 : 0)) kW").font(.title2.weight(.light)).monospacedDigit()

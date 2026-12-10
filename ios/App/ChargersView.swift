@@ -12,41 +12,42 @@ struct ChargersView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    map
-                    if let error { Notice(text: error) }
-                    let favs = stations.filter { $0.favorite_rank != nil }
-                    let others = stations.filter { $0.favorite_rank == nil }
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle("Mes bornes")
-                        if favs.isEmpty && (loaded || store.stations != nil) {
-                            Plate {
-                                Text("Choisis tes bornes préférées depuis la fiche d'une borne, dans l'appli web : elles s'affichent ici en premier, avec leur état en direct.")
-                                    .font(.subheadline).foregroundStyle(Look.text2)
-                            }
-                        } else {
-                            Rows(items: favs) { s in StationRow(s: s) } tap: { selected = $0 }
+            // une liste groupée d'iOS : la carte en tête, puis tes favorites et les bornes autour de la voiture
+            List {
+                Section {
+                    map.listRowInsets(EdgeInsets())
+                }
+                if let error { Section { Notice(text: error) } }
+                let favs = stations.filter { $0.favorite_rank != nil }
+                let others = stations.filter { $0.favorite_rank == nil }
+                Section {
+                    if favs.isEmpty && (loaded || store.stations != nil) {
+                        Text("Choisis tes bornes préférées depuis la fiche d'une borne, dans l'appli web : elles s'affichent ici en premier, avec leur état en direct.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(favs) { s in
+                            Button { selected = s } label: { StationRow(s: s).contentShape(Rectangle()) }.buttonStyle(.plain)
                         }
                     }
-                    if !others.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            SectionTitle("Autour de la voiture")
-                            Rows(items: others) { s in StationRow(s: s) } tap: { selected = $0 }
+                } header: {
+                    SectionHeader("Mes bornes", trailing: "prix du kWh")
+                }
+                if !others.isEmpty {
+                    Section {
+                        ForEach(others) { s in
+                            Button { selected = s } label: { StationRow(s: s).contentShape(Rectangle()) }.buttonStyle(.plain)
                         }
+                    } header: {
+                        SectionHeader("Autour de la voiture", trailing: "prix du kWh")
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 30)
             }
             .navigationTitle("Bornes")
-            .background(Color.black)
             .refreshable { await load() }
             .task(id: store.epoch) { await load() }
             .sheet(item: $selected) { s in
                 StationSheet(s: s)
                     .presentationDetents([.medium, .large])
-                    .presentationBackground(.ultraThinMaterial)
             }
         }
     }
@@ -62,9 +63,9 @@ struct ChargersView: View {
         Map(position: $position) {
             if let car {
                 Annotation("Ta voiture", coordinate: car) {
-                    Circle().fill(Look.charge).frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
-                        .glow(radius: 10)
+                    Circle().fill(Look.accent).frame(width: 16, height: 16)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 3))
+                        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
                 }
             }
             ForEach(stations) { s in
@@ -77,8 +78,6 @@ struct ChargersView: View {
         .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))  // carte en sourdine : pas de couleurs qui jurent
         .environment(\.colorScheme, .dark)
         .frame(height: 300)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.1), lineWidth: 1))
     }
 
     private func load() async {
@@ -101,9 +100,23 @@ struct SectionTitle: View {
     init(_ text: String, trailing: String? = nil) { self.text = text; self.trailing = trailing }
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(text).font(.title2.weight(.bold))
+            Text(text).font(.title3.weight(.bold))
             Spacer()
-            if let trailing { Text(trailing).font(.subheadline).foregroundStyle(Look.text3) }
+            if let trailing { Text(trailing).font(.subheadline).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+/// L'en-tête d'une section de liste d'iOS, avec au besoin une précision à droite (une unité commune).
+struct SectionHeader: View {
+    let text: String
+    var trailing: String?
+    init(_ text: String, trailing: String? = nil) { self.text = text; self.trailing = trailing }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text)
+            Spacer()
+            if let trailing { Text(trailing).textCase(nil).font(.footnote) }
         }
     }
 }
@@ -111,19 +124,20 @@ struct SectionTitle: View {
 /// Une plaque de verre avec des lignes séparées par un filet, chacune touchable.
 struct Rows<Item: Identifiable, Row: View>: View {
     let items: [Item]
+    /// Où commence le filet entre deux lignes : au texte (après le rond de tête quand il y en a un).
+    var dividerInset: CGFloat = Look.inset
     @ViewBuilder let row: (Item) -> Row
     let tap: (Item) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { k, it in
-                if k > 0 { Divider().overlay(Color.white.opacity(0.06)).padding(.leading, 16) }
-                Button { tap(it) } label: { row(it).padding(.horizontal, 16).padding(.vertical, 13).contentShape(Rectangle()) }
+                if k > 0 { Divider().overlay(Look.hairline).padding(.leading, dividerInset) }
+                Button { tap(it) } label: { row(it).padding(.horizontal, Look.inset).padding(.vertical, 12).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
             }
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 1))
+        .panel()
     }
 }
 
@@ -134,11 +148,10 @@ private struct Pin: View {
             Dot(s: s, size: 7)
             if s.dc { Image(systemName: "bolt.fill").font(.system(size: 9)) }
             Text(s.eur_kwh.map { Fmt.num($0, 2) } ?? "\(Fmt.num(s.max_kw)) kW").font(.caption2.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(s.favorite_rank != nil ? Look.accent : .primary)
         }
-        .padding(.horizontal, 7).padding(.vertical, 5)
-        .background(Color(white: 0.06).opacity(0.92), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .strokeBorder(.white.opacity(s.favorite_rank != nil ? 0.85 : 0.16), lineWidth: s.favorite_rank != nil ? 1.5 : 1))
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .glassEffect(.regular, in: .capsule)
     }
 }
 
@@ -150,7 +163,7 @@ struct Dot: View {
     var body: some View {
         Group {
             if let f = s.free, let t = s.total, t > 0 {
-                if f > 0 { Circle().fill(Look.charge).glow(radius: 5) } else { Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1.5) }
+                if f > 0 { Circle().fill(Look.charge) } else { Circle().fill(Look.red) }
             } else {
                 Circle().fill(Look.text3)
             }
@@ -161,24 +174,26 @@ struct Dot: View {
 
 struct StationRow: View {
     let s: Station
+    static let textInset = Look.inset + Look.badge + 14
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 14) {
             if let r = s.favorite_rank {
                 // une favorite : son rang dans un rond cerné, et son état juste à côté
-                Text("\(r)").font(.footnote.weight(.semibold)).monospacedDigit()
-                    .frame(width: 24, height: 24).overlay(Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1))
-                    .overlay(alignment: .bottomTrailing) { Dot(s: s, size: 8).offset(x: 2, y: 2) }
+                // dans le même rond que les pictogrammes des autres lignes : les textes s'alignent d'une liste à l'autre
+                Text("\(r)").font(.subheadline.weight(.bold)).monospacedDigit().foregroundStyle(.white)
+                    .frame(width: Look.badge, height: Look.badge).background(Look.accent, in: Circle())
+                    .overlay(alignment: .bottomTrailing) { Dot(s: s, size: 9).offset(x: 2, y: 2) }
             } else {
-                Dot(s: s).frame(width: 24)
+                Dot(s: s).frame(width: Look.badge)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(s.name).font(.body.weight(.semibold)).lineLimit(2)
-                Text(detail).font(.subheadline).foregroundStyle(Look.text2).lineLimit(2)
+                Text(s.name).font(.body).lineLimit(2)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 3) {
-                Text(s.eur_kwh.map { "\(Fmt.eur($0))/kWh" } ?? "?").font(.body.weight(.semibold)).monospacedDigit()
-                if let d = s.distance_km { Text(Dist.text(d)).font(.footnote).foregroundStyle(Look.text3) }
+                Text(s.eur_kwh.map { Fmt.eur($0) } ?? "?").font(.body).monospacedDigit()
+                if let d = s.distance_km { Text(Dist.text(d)).font(.footnote).foregroundStyle(.secondary) }
             }
         }
     }
@@ -239,10 +254,8 @@ struct Pill: View {
     let color: Color
     var body: some View {
         Text(text).font(.footnote.weight(.semibold)).foregroundStyle(color)
-            .glow(color, radius: 5, on: color == Look.charge)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Color.white.opacity(0.07), in: Capsule())
-            .overlay(Capsule().strokeBorder(Look.hairline, lineWidth: 1))
+            .background(Look.track, in: Capsule())
     }
 }
 

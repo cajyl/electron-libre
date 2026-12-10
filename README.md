@@ -41,6 +41,11 @@ purpose: it's also a showcase of what a small team can ship.
 - **Monthly report**: what charging really cost, kWh/100 km by temperature, what went right and what to fix.
 - **Apps**: web app (installable), iPhone (widgets, Live Activity, Face ID), Apple Watch (complications),
   Android Automotive (the car's screen, reads the battery from the car itself). Pair a phone by scanning a QR code.
+- **Live, with the app closed**: polling tightens while the car is awake or driving (every 5 min, back to 30 min
+  parked); a live trip activity on the lock screen, Dynamic Island, Watch and CarPlay with the one line that matters
+  (arrival with how much %, advised stop, nearest reliable charger, enough to get home). With your own APNs key
+  (optional, `apns` in `config.example.yaml`): battery badge on the icon, widgets and live activities pushed by the
+  server. Control Center controls and Siri shortcuts too. Each of these can be turned off in the iPhone's settings.
 
 ## How it works
 
@@ -64,7 +69,6 @@ git clone https://github.com/cajyl/electron-libre && cd electron-libre
 cp config.example.yaml config.yaml        # your home, your car's AC power
 docker compose up -d
 docker compose exec chargeplan chargeplan renault-login   # e-mail code; your password is never stored
-docker compose exec chargeplan chargeplan import          # the national charger database
 tailscale serve --bg 8080                                 # https://<machine>.<tailnet>.ts.net, for your devices only
 ```
 
@@ -73,7 +77,9 @@ tailscale serve --bg 8080                                 # https://<machine>.<t
 Open that address within 15 minutes of starting the server: it offers to make it yours (**C'est mon serveur**), no
 key to copy, like Home Assistant's first run. Then **Plus › Appareils › Relier un iPhone** and scan the QR code with
 your iPhone's camera: the phone gets its own key, you never type it. Another browser (a second computer, your
-partner's phone) gets a one-time link from **Relier un navigateur**. Missed the 15 minutes? Restart the container. No server yet? The iPhone app has a demo mode with
+partner's phone) gets a one-time link from **Relier un navigateur**. Missed the 15 minutes? Restart the container. No car yet, or just curious? Set `vehicle.provider: demo` in `config.yaml`: a sample Renault 5 that drives,
+plugs in and charges on its own, nothing sent anywhere. The national charger database downloads by itself on
+the first start. No server yet? The iPhone app has a demo mode with
 sample data. Notifications go through [ntfy](https://ntfy.sh)
 (self-hostable). The interface is in French for now (English is on the roadmap).
 
@@ -108,10 +114,13 @@ sample data. Notifications go through [ntfy](https://ntfy.sh)
 - **France-centric data** (national charger database, tariffs, French UI).
 - The iPhone and car apps are not on the stores yet: build them yourself for now (`ios/README.md`,
   `android/README.md`).
+- **No Android phone app yet**: the web app installs on Android from Chrome (*Add to home screen*), with
+  notifications through the ntfy app. A native Android app is coming, and so is the car app on Google Play.
 
 ## Roadmap
 
 - TestFlight, then the App Store; the car app through a Google Play test track; CarPlay.
+- An Android phone app, with widgets.
 - **Other brands**: if you drive something else and want it supported, open an issue. I'm keen to work with you on
   it: I'll need your feedback and a few test runs on your car.
 - English interface.

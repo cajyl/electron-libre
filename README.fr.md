@@ -44,6 +44,12 @@ aussi une vitrine de ce qu'une petite équipe peut livrer.
 - **Les applis** : appli web (installable), iPhone (widgets, charge en direct, Face ID), Apple Watch
   (complications), Android Automotive (l'écran de la voiture, qui lit la batterie dans la voiture elle-même). Un
   téléphone se relie en scannant un QR code.
+- **En direct, appli fermée** : les relevés se resserrent quand la voiture est éveillée ou roule (toutes les 5 min,
+  30 min garée) ; trajet en direct sur l'écran verrouillé, la Dynamic Island, la montre et CarPlay, avec la seule
+  ligne utile (arrivée avec combien de %, arrêt conseillé, borne fiable la plus proche, de quoi rentrer). Avec ta
+  propre clé APNs (facultatif, `apns` dans `config.example.yaml`) : % de batterie en pastille sur l'icône, widgets et
+  activités en direct poussés par le serveur. Commandes du Centre de contrôle et raccourcis Siri aussi. Chaque
+  réglage se coupe dans les réglages de l'iPhone.
 
 ## Comment ça marche
 
@@ -67,7 +73,6 @@ git clone https://github.com/cajyl/electron-libre && cd electron-libre
 cp config.example.yaml config.yaml        # ta maison, la puissance AC de ta voiture
 docker compose up -d
 docker compose exec chargeplan chargeplan renault-login   # code par e-mail ; ton mot de passe n'est jamais gardé
-docker compose exec chargeplan chargeplan import          # la base nationale des bornes
 tailscale serve --bg 8080                                 # https://<machine>.<tailnet>.ts.net, pour tes appareils seulement
 ```
 
@@ -77,7 +82,9 @@ Ouvre cette adresse dans les 15 minutes qui suivent le démarrage du serveur : i
 (**C'est mon serveur**), sans clé à recopier, comme au premier lancement de Home Assistant. Puis **Plus › Appareils ›
 Relier un iPhone**, et vise le QR code avec l'appareil photo de l'iPhone : le téléphone reçoit sa propre clé, tu ne la
 tapes jamais. Un autre navigateur (un second ordinateur, le téléphone d'un proche) se relie par un lien à usage
-unique : **Relier un navigateur**. Passé les 15 minutes ? Redémarre le conteneur. Pas encore de serveur ? L'appli iPhone a
+unique : **Relier un navigateur**. Passé les 15 minutes ? Redémarre le conteneur. Pas encore de voiture, ou simple curiosité ? Mets `vehicle.provider: demo` dans `config.yaml` : une Renault 5
+d'exemple qui roule, se branche et charge toute seule, sans rien envoyer nulle part. La base nationale des bornes se
+télécharge d'elle-même au premier démarrage. Pas encore de serveur ? L'appli iPhone a
 un mode démo avec des données d'exemple. Les notifications passent par
 [ntfy](https://ntfy.sh) (auto-hébergeable).
 
@@ -116,10 +123,14 @@ un mode démo avec des données d'exemple. Les notifications passent par
 - **Données centrées sur la France** (base nationale des bornes, tarifs, interface en français).
 - Les applis iPhone et voiture ne sont pas encore sur les boutiques : à compiler soi-même pour l'instant
   (`ios/README.md`, `android/README.md`).
+- **Pas encore d'appli Android pour le téléphone** : l'appli web s'installe sur Android depuis Chrome (*Ajouter à
+  l'écran d'accueil*), avec les notifications par l'appli ntfy. Une appli Android native est à venir, comme l'appli
+  de la voiture sur Google Play.
 
 ## Feuille de route
 
 - TestFlight puis l'App Store ; l'appli de la voiture par une piste de test Google Play ; CarPlay.
+- Une appli Android pour le téléphone, avec ses widgets.
 - **D'autres marques** : si tu roules en autre chose et que tu veux qu'elle soit prise en charge, ouvre une issue.
   Je suis partant pour la construire avec toi : il me faudra tes retours et quelques essais sur ta voiture.
 - L'interface en anglais.

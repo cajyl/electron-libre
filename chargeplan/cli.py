@@ -59,6 +59,9 @@ def main(argv=None):
     p = sub.add_parser("doctor", help="vérifie tout pour de vrai : base, services, voiture, agenda, notifications")
     p.add_argument("--poll", action="store_true", help="interroge aussi la voiture (relevé réel)")
     p.add_argument("--notif", action="store_true", help="envoie une notification d'essai")
+    p.add_argument("--push", action="store_true", help="pousse la pastille et les widgets vers les iPhone reliés")
+    p.add_argument("--trajet", action="store_true",
+                   help="ouvre un trajet en direct « Essai » sur les iPhone reliés, le met à jour, puis le ferme (2 min)")
     sub.add_parser("poll", help="relève l'état de la voiture maintenant")
     p = sub.add_parser("set-soc", help="saisie manuelle du %% de batterie")
     p.add_argument("soc", type=float)
@@ -194,7 +197,11 @@ def main(argv=None):
     elif args.cmd == "doctor":
         from . import doctor
         marks = {"ok": "✔", "attention": "!", "erreur": "✘"}
-        res = doctor.run(_svc(args), poll=args.poll, send_test=args.notif)
+        if args.trajet:
+            from . import push
+            asyncio.run(push.trip_test(_svc(args)))
+            raise SystemExit(0)
+        res = doctor.run(_svc(args), poll=args.poll, send_test=args.notif, push_test=args.push)
         for state, topic, detail in res:
             print(f"{marks[state]} {topic} : {detail}")
         bad = sum(1 for r in res if r[0] == "erreur")

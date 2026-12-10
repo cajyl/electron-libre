@@ -29,7 +29,7 @@ function deviceName() {
 }
 const keep = k => { try { localStorage.setItem('cp_token', k); } catch (e) { /* navigation privée */ } };
 const WHY = {
-  owner: 'Ce serveur a déjà un propriétaire. Pour relier ce navigateur, ouvre l\'appli sur un appareil déjà relié : Plus, Appareils, « Relier un navigateur ».',
+  owner: 'Ce serveur a déjà un propriétaire. Pour relier ce navigateur, ouvre l\'appli sur un appareil déjà relié : Plus, Appareils, « Relier un navigateur ».',
   late: m => `L'accueil n'est proposé que ${m} minutes après le démarrage du serveur. Redémarre-le, puis recharge cette page.`,
   network: 'L\'accueil n\'est proposé que depuis ton réseau, à la maison ou par Tailscale, jamais depuis Internet.',
 };
@@ -223,8 +223,8 @@ function carSvg(cls = '', k = 'c') {
     <rect x="128" y="124" width="144" height="6" rx="3" fill="#0a0b0d"/><path d="M131 124.2L269 124.2" stroke="rgba(255,255,255,.12)" stroke-width=".8"/>
     <path d="M367 108L378 110" stroke="#050608" stroke-width="3" stroke-linecap="round"/>
     <path d="M24 128.5L56 129M346 129L368 129.5" stroke="#0a0b0d" stroke-width="3" stroke-linecap="round"/>
-    <path d="M354 82C362 84 370 87 377 93" fill="none" stroke="#f4f7ff" stroke-width="2.2" stroke-linecap="round" style="filter:drop-shadow(0 0 3px #fff)"/>
-    <path d="M24 86C25 80 27 76 30 71" fill="none" stroke="#ff3b30" stroke-width="2.4" stroke-linecap="round" style="filter:drop-shadow(0 0 4px #ff3b30)"/>
+    <path d="M354 82C362 84 370 87 377 93" fill="none" stroke="#f4f7ff" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M24 86C25 80 27 76 30 71" fill="none" stroke="#ff3b30" stroke-width="2.4" stroke-linecap="round"/>
     <path d="M24 112L29 112.6" stroke="#7a1712" stroke-width="2" stroke-linecap="round"/>
     <rect class="port" x="339.5" y="88.5" width="8" height="5.5" rx="2"/>
     ${wheel(92)}${wheel(308)}
@@ -465,22 +465,21 @@ function renderCar() {
     <div class="toprow"><button class="name" id="nm"><h1>${esc(displayName(h))}</h1>${I.down}</button>
       <div class="fresh" id="fresh"><button id="refresh" aria-label="Actualiser l'état de la voiture">${I.refresh}</button></div></div>
     <p class="where">${esc(where)}<span class="age">, relevé ${ago(c?.age_min)}</span></p>
+    ${h.can?.demo ? '<p class="demo-note">Voiture de démonstration : rien ne part vers une vraie voiture.</p>' : ''}
     <div class="idline">${h.vehicle?.plate ? plateHtml(h.vehicle.plate) : ''}<span class="wx" id="wx">${c?.outside_temp != null ? `${fr(c.outside_temp)}\u00a0°C` : ''}</span></div>
   </div>
   <div class="stage ${c?.charging ? 'charging' : lvl ? 'low' : ''} ${intro ? 'intro' : ''}">
     <div class="carbox ${photo ? 'photo' : ''}">
       ${photo ? `<div class="pic-wrap ${c?.plugged ? 'plugged' : ''} ${c?.charging ? 'charging' : ''}"><img class="pic" src="${imgUrl('droite')}" alt="Ta voiture"><img class="pic refl" src="${imgUrl('droite')}" alt=""><i class="port"></i></div>`
         : carSvg(`${c?.plugged ? 'plugged' : ''} ${c?.charging ? 'charging' : ''} ${hv ? 'hvac-' + hv : ''}`)}
-      <div class="gauge ${c?.charging ? 'charging' : lvl}" role="meter" aria-label="Batterie" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${soc ?? 0}">
-        <div class="pool" style="transform:scaleX(${intro ? 0 : (soc ?? 0) / 100})"></div>
-        <div class="track"></div><div class="fill" style="transform:scaleX(${intro ? 0 : (soc ?? 0) / 100})"></div>
-        ${soc != null ? `<div class="tip" style="left:${intro ? 0 : soc}%"></div>` : ''}
-        ${limit && limit < 100 ? `<div class="limit" style="left:${limit}%"><span>limite ${limit} %</span></div>` : ''}
-      </div>
     </div>
     <div class="readout">
       <div class="soc"><span id="socN">${soc != null ? (intro ? 0 : Math.round(soc)) : '?'}</span><sup>%</sup></div>
       <div class="range"><b>${c?.range_km != null ? fr(c.range_km) : '?'}<small>km</small></b><span>autonomie annoncée</span></div>
+    </div>
+    <div class="gauge ${c?.charging ? 'charging' : lvl}" role="meter" aria-label="Batterie" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${soc ?? 0}">
+      <div class="track"></div><div class="fill" style="transform:scaleX(${intro ? 0 : (soc ?? 0) / 100})"></div>
+      ${limit && limit < 100 ? `<div class="limit" style="left:${limit}%"><span>limite ${limit} %</span></div>` : ''}
     </div>
     <p class="status ${stCls}"><span class="led"></span>${esc(st)}${limit === 100 && !c?.charging ? ', limite de charge 100 %' : ''}</p>
   </div>
@@ -490,23 +489,52 @@ function renderCar() {
     <button class="ctl ${c?.charging ? 'on' : ''}" id="cCharge"><i>${I.bolt}</i>Charge</button>
     <button class="ctl" id="cFind" ${c?.lat || h.can.horn ? '' : 'disabled'}><i>${I.pin}</i>Retrouver</button>
     <a class="ctl" href="#/bornes"><i>${I.plug}</i>Bornes</a>
-  </div>`;
+  </div>
+  ${carRows(h, c, s, limit, st)}`;
   document.getElementById('refresh').onclick = refreshCar;
   document.getElementById('nm').onclick = carSheet;
   document.getElementById('cClimat').onclick = climateSheet;
   document.getElementById('cCharge').onclick = chargeSheet;
   document.getElementById('cFind').onclick = () => findSheet(c, h.can.horn);
+  view.querySelector('[data-row=clim]')?.addEventListener('click', climateSheet);
+  view.querySelector('[data-row=charge]')?.addEventListener('click', chargeSheet);
+  view.querySelector('[data-row=pos]')?.addEventListener('click', () => findSheet(c, h.can.horn));
+  view.querySelector('[data-row=fiche]')?.addEventListener('click', carSheet);
   document.getElementById('live')?.addEventListener('click', liveSheet);
   if (intro && soc != null) {
     introDone = true;
-    const g = view.querySelector('.gauge');
+    const g = view.querySelector('.gauge'), n = document.getElementById('socN');
     requestAnimationFrame(() => setTimeout(() => {
+      if (!g.isConnected) return;  // redessiné entre-temps (nouveau relevé) : ne pas écrire l'ancien % dans le nouvel écran
       g.querySelector('.fill').style.transform = `scaleX(${soc / 100})`;
-      g.querySelector('.pool').style.transform = `scaleX(${soc / 100})`;
-      const tip = g.querySelector('.tip'); if (tip) tip.style.left = `${soc}%`;
-      countUp(document.getElementById('socN'), Math.round(soc), 1150);
+      countUp(n, Math.round(soc), 1150);
     }, 350));
   } else introDone = true;
+}
+
+// sous la voiture, comme dans l'appli Tesla : des lignes posées sur le fond (pictogramme, titre, précision grise,
+// chevron), un filet fin qui part du texte ; chacune ouvre son détail (10/12/2026)
+function carRows(h, c, s, limit, st) {
+  const nxt = h.comfort?.next;
+  const clim = !h.can?.hvac ? 'Pas disponible sur cette voiture'
+    : [c?.hvac_label ? capitalize(c.hvac_label) : climOn(c) ? 'En marche' : 'Arrêtée',
+      c?.inside_temp != null ? `intérieur ${fr(c.inside_temp)}\u00a0°C` : '',
+      nxt?.due ? `préchauffage ${when(nxt.due)}` : ''].filter(Boolean).join(', ');
+  const charge = [st, limit ? `limite ${limit}\u00a0%` : ''].filter(Boolean).join(', ');
+  const pos = [capitalize(c?.place) || (c?.lat ? 'Position connue' : 'Position inconnue'), c?.gps_age_min != null ? ago(c.gps_age_min) : ''].filter(Boolean).join(', ');
+  const nFav = Object.keys(h.favorites || {}).length;
+  const m = h.month || {};
+  const month = [m.km != null ? `${fr(m.km)}\u00a0km` : '', m.charges ? `${m.charges} recharge${m.charges > 1 ? 's' : ''}` : 'aucune recharge'].filter(Boolean).join(', ');
+  const row = (k, ico, t, sub, attrs) => `<${attrs.startsWith('href') ? 'a' : 'button'} class="row" ${attrs}>
+    <span class="tile" aria-hidden="true">${ico}</span><div class="main"><div class="t">${esc(t)}</div><div class="s">${esc(sub)}</div></div>${I.chev}</${attrs.startsWith('href') ? 'a' : 'button'}>`;
+  return `<nav class="tl" aria-label="La voiture">
+    ${row('clim', I.fan, 'Clim', clim, `data-row="clim" ${h.can?.hvac ? '' : 'disabled'}`)}
+    ${row('charge', I.bolt, 'Charge', charge, 'data-row="charge"')}
+    ${row('pos', I.pin, 'Position', pos, 'data-row="pos"')}
+    ${row('bornes', I.plug, 'Bornes', nFav ? `${nFav} favorite${nFav > 1 ? 's' : ''}, l'état en direct` : 'Autour de la voiture', 'href="#/bornes"')}
+    ${row('mois', G.cal, 'Ce mois-ci', month, 'href="#/bilan"')}
+    ${row('fiche', G.car, 'Ma voiture', 'Nom, teinte, fiche Renault', 'data-row="fiche"')}
+  </nav>`;
 }
 
 function countUp(el, to, ms) {
@@ -575,7 +603,7 @@ async function chargeSheet2(c, onDone) {
 
 // ---------------------------------------------------------------- onglet Plus
 // Ce qui se règle une fois et ne sert pas tous les jours, rangé comme les Réglages d'iOS : une liste, chaque ligne
-// ouvre une page courte. Notifications rangées par thème (demande du 7/12/2026 : « trop de choses dans la cloche »).
+// ouvre une page courte. Notifications rangées par thème (demande du 7/12/2026 : « trop de choses dans la cloche »).
 const NOTIF_GROUPS = [
   ['batterie', 'Batterie et trajets', ['soir_dehors', 'soir_maison', 'trajet', 'weekend', 'semaine', 'batterie_basse']],
   ['charge', 'Pendant la charge', ['branchement', 'heure_limite', 'fin_charge', 'anomalie']],
@@ -591,6 +619,8 @@ const G = {  // pictogrammes des lignes de Plus (dessins originaux, trait fin)
   park: '<svg viewBox="0 0 24 24"><path d="M9 18V6h4.5a3.5 3.5 0 0 1 0 7H9"/></svg>',
   cal: '<svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>',
   phone: '<svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M10.5 18h3"/></svg>',
+  browser: '<svg viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 18.5h19"/></svg>',
+  watch: '<svg viewBox="0 0 24 24"><rect x="7" y="6.5" width="10" height="11" rx="3"/><path d="M9.2 6.5 9.8 3h4.4l.6 3.5M9.2 17.5l.6 3.5h4.4l.6-3.5"/></svg>',
 };
 const tile = (k, cls = k) => `<span class="tile ${cls}" aria-hidden="true">${G[k]}</span>`;
 const hashPath = () => location.hash.replace(/^#\/?/, '').split('?')[0] || 'voiture';
@@ -637,9 +667,9 @@ async function viewMore(sub = []) {
       <a class="row nav" href="#/plus/stationnement">${tile('park')}<div class="main"><div class="t">Stationnement</div><div class="s">${esc(parkingSummary(pk))}${byKind.stationnement && !byKind.stationnement.on ? ', rappel coupé' : ''}</div></div>${I.chev}</a>
     </div></section>
     <section class="block"><div class="list">
-      <div class="row">${tile('cal')}<div class="main"><div class="t">Calendrier « Charge Voiture »</div><div class="s">${CAL_ID ? 'Branché, relu toutes les 5 min. Un événement = un trajet ; un séjour = un aller et un retour.' : 'Pas encore branché.'}</div></div></div>
+      <div class="row">${tile('cal')}<div class="main"><div class="t">Calendrier « Charge Voiture »</div><div class="s">${CAL_ID ? 'Branché, relu toutes les 5 min. Un événement = un trajet ; un séjour = un aller et un retour.' : 'Pas encore branché.'}</div></div></div>
     </div></section>
-    <p class="note">Les rappels que tu demandes toi-même (« rappelle-moi de débrancher ») partent toujours.</p>`;
+    <p class="note">Les rappels que tu demandes toi-même (« rappelle-moi de débrancher ») partent toujours.</p>`;
   box.querySelector('#mCar').onclick = async () => { if (!home) await loadHome().catch(() => null); if (home) carSheet(); };
 }
 
@@ -664,54 +694,97 @@ async function morePage(page) {
 }
 
 // ---- les appareils reliés : un QR code à usage unique remplace la clé à coller (8/12/2026)
+// pictogramme d'après le nom : le navigateur (« Chrome sur Mac »), la voiture, la montre, sinon un téléphone
+const devKind = d => d.role === 'owner' || / sur |navigateur|chrome|safari|firefox|edge/i.test(d.name) ? 'browser'
+  : /voiture|automotive/i.test(d.name) ? 'car' : /watch|montre/i.test(d.name) ? 'watch' : 'phone';
+function onDay(ts) {  // « aujourd'hui à 17:26 », « hier à 9:05 », « le 1er décembre à 20:14 »
+  const x = new Date(ts), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  const n = x.getDate();
+  const day = x.toDateString() === now.toDateString() ? 'aujourd\'hui' : x.toDateString() === y.toDateString() ? 'hier'
+    : `le ${n === 1 ? '1er' : n} ${x.toLocaleDateString('fr-FR', { month: 'long' })}${x.getFullYear() !== now.getFullYear() ? ` ${x.getFullYear()}` : ''}`;
+  return `${day} à ${hm(x)}`;
+}
+function devLine(d) {
+  const parts = [`${d.role === 'owner' ? 'navigateur principal, relié' : 'relié'} ${onDay(d.created_ts)}`];
+  if (!d.current && d.last_seen_ts && new Date(d.last_seen_ts) - new Date(d.created_ts) > 120e3)
+    parts.push(`utilisé ${ago(Math.round((Date.now() - new Date(d.last_seen_ts)) / 60e3))}`);
+  const s = parts.join(', ');
+  return s[0].toUpperCase() + s.slice(1);
+}
+
 async function devicesPage() {
   view.innerHTML = subTop('Appareils', 'Chaque appareil a sa propre clé, donnée une seule fois par un QR code ou un lien, jamais tapée.')
     + '<div id="pg"><div class="list" style="margin-top:22px">' + skel(2) + '</div></div>';
   let timer = null;
   const box = document.getElementById('pg');
-  const draw = devs => {
+  const draw = (devs, fresh = null) => {
     if (!document.getElementById('pg')) return;
+    clearInterval(timer);
     const owners = devs.filter(d => d.role === 'owner').length;
-    const rows = devs.map(d => `<div class="row">${tile('phone')}<div class="main"><div class="t">${esc(d.name)}</div>
-      <div class="s">${d.role === 'owner' ? 'Navigateur principal, relié ' : 'Relié '}${when(d.created_ts)}${d.last_seen_ts ? `, vu ${when(d.last_seen_ts)}` : ''}</div></div>
-      ${d.role === 'owner' && owners < 2 ? '' : `<button class="btn small" data-rm="${d.id}">Retirer</button>`}</div>`).join('');
+    const rows = devs.map(d => `<div class="row dev${d.id === fresh ? ' just' : ''}">${tile(devKind(d), 'dev-ic')}<div class="main">
+      <div class="t-line"><span class="t">${esc(d.name)}</span>${d.current ? '<span class="here">Cet appareil</span>' : ''}</div>
+      <div class="s">${esc(devLine(d))}</div></div>
+      ${d.role === 'owner' && owners < 2 ? '' : `<button class="btn small" data-rm="${d.id}" data-me="${d.current ? 1 : ''}">Retirer</button>`}</div>`).join('');
     box.innerHTML = `<div class="list" style="margin-top:22px">${rows || '<p class="empty">Aucun appareil relié pour l\'instant.</p>'}</div>
       <div id="qr"></div>
       <div id="adds"><button class="btn go wide" id="addDev" style="margin-top:18px">Relier un iPhone</button>
       <button class="btn wide" id="addWeb" style="margin-top:10px">Relier un navigateur</button></div>
-      <p class="note">Retirer un appareil coupe sa clé tout de suite : téléphone perdu, prêté ou changé.</p>`;
+      <p class="note">Seul le navigateur principal relie ou retire un appareil. Retirer un appareil coupe sa clé tout de suite : téléphone perdu, prêté ou changé.</p>`;
     box.querySelectorAll('[data-rm]').forEach(b => b.onclick = run(async () => {
-      if (!confirm('Retirer cet appareil ? Sa clé ne marchera plus.')) return;
+      if (!confirm(b.dataset.me ? 'Retirer ce navigateur ? Il faudra le relier à nouveau.' : 'Retirer cet appareil ? Sa clé ne marchera plus.')) return;
       draw(await api(`/api/v1/devices/${b.dataset.rm}`, { method: 'DELETE' }));
     }, 'Appareil retiré'));
+    const close = () => { clearInterval(timer); box.querySelector('#qr').innerHTML = ''; box.querySelector('#adds').hidden = false; };
     const show = web => run(async () => {
       const p = await api('/api/v1/pairing', { method: 'POST' });
-      const before = devs.length, until = new Date(p.expires);
+      const known = new Set(devs.map(d => d.id)), until = new Date(p.expires);
+      const total = Math.max(1, (until - Date.now()) / 1000);
+      const steps = web
+        ? ['Vise ce code avec l\'appareil photo de l\'autre appareil, ou copie le lien et ouvre-le dans l\'autre navigateur.',
+          'Électron libre s\'y ouvre, déjà relié : rien à taper.']
+        : ['Ouvre l\'appareil photo de l\'iPhone et vise ce code.',
+          'Touche « Ouvrir dans Électron libre ».',
+          'Confirme avec « Relier cet iPhone ».'];
       const q = box.querySelector('#qr');
-      q.innerHTML = web
-        ? `<div class="pair"><div class="pair-qr">${p.web_svg}</div>
-          <p><b>Ouvre ce lien dans l'autre navigateur</b> : vise le code avec l'appareil photo d'un téléphone, ou
-          copie le lien et envoie-le-toi. Ce navigateur aura sa propre clé, retirable ici.</p>
-          <button class="btn wide" id="copyLink" style="margin-top:10px">Copier le lien</button>
-          <p class="note" id="pairLeft"></p></div>`
-        : `<div class="pair"><div class="pair-qr">${p.svg}</div>
-          <p><b>Ouvre l'appareil photo de ton iPhone et vise ce code</b>, puis touche « Ouvrir dans Électron libre ».
-          Ou, dans l'appli : Plus, Serveur, « Scanner le QR code ».</p>
-          ${/iPhone|iPad/.test(navigator.userAgent) ? `<a class="btn wide" href="${esc(p.url)}" style="margin-top:10px">Cet iPhone : ouvrir dans l'appli</a>` : ''}
-          <p class="note" id="pairLeft"></p></div>`;
+      q.innerHTML = `<section class="pair" aria-labelledby="pairT">
+        <div class="pair-head"><h2 id="pairT">${web ? 'Relier un navigateur' : 'Relier un iPhone'}</h2>
+          <button class="btn small ghost" id="pairX">Annuler</button></div>
+        <div class="pair-qr" id="pairQr">${web ? p.web_svg : p.svg}</div>
+        <div class="pair-time" aria-hidden="true"><i id="pairBar"></i></div>
+        <p class="pair-left" id="pairLeft" aria-live="polite"></p>
+        <ol class="steps">${steps.map(s => `<li>${s}</li>`).join('')}</ol>
+        ${web ? '<button class="btn wide" id="copyLink">Copier le lien</button>' : ''}
+        ${!web && /iPhone|iPad/.test(navigator.userAgent) ? `<a class="btn wide" id="pairOpen" href="${esc(p.url)}">Relier cet iPhone</a>` : ''}
+        <p class="pair-alt">${web ? 'Ce navigateur aura sa propre clé, retirable ici.'
+          : 'L\'appli est déjà ouverte ? Plus, Serveur et clé, « Scanner le QR code du serveur ».'}</p>
+      </section>`;
+      q.querySelector('#pairX').onclick = close;
       q.querySelector('#copyLink')?.addEventListener('click', run(async () => { await navigator.clipboard.writeText(p.web_url); }, 'Lien copié, valable une seule fois'));
       box.querySelector('#adds').hidden = true;
-      clearInterval(timer);
-      timer = setInterval(async () => {
-        if (!document.getElementById('pairLeft')) return clearInterval(timer);
+      q.querySelector('.pair').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      const tick = async () => {
         const left = Math.max(0, Math.round((until - Date.now()) / 1000));
-        document.getElementById('pairLeft').textContent = left ? `Valable encore ${Math.floor(left / 60)} min ${String(left % 60).padStart(2, '0')} s, une seule fois.` : 'Code périmé : recommence.';
-        if (!left) { clearInterval(timer); return; }
+        const el = document.getElementById('pairLeft');
+        if (!el) return clearInterval(timer);
+        document.getElementById('pairBar').style.transform = `scaleX(${left / total})`;
+        if (!left) {
+          clearInterval(timer);
+          document.getElementById('pairQr').classList.add('gone');
+          document.querySelectorAll('#copyLink, #pairOpen').forEach(x => x.remove());  // un lien mort ne se copie pas
+          el.innerHTML = 'Code périmé. <button class="link" id="pairAgain">Nouveau code</button>';
+          document.getElementById('pairAgain').onclick = show(web);
+          return;
+        }
+        el.textContent = `Valable encore ${Math.floor(left / 60)} min ${String(left % 60).padStart(2, '0')} s, une seule fois.`;
         if (left % 3 === 0) {  // un nouvel appareil s'est relié : on l'annonce
           const now = await api('/api/v1/devices').catch(() => null);
-          if (now && now.length > before) { clearInterval(timer); draw(now); toast(`${now[now.length - 1].name} vient d'être relié. Pas toi ? Retire-le ici.`); }
+          const added = now?.find(d => !known.has(d.id));
+          if (added) { draw(now, added.id); toast(`${added.name} vient d'être relié. Pas toi ? Retire-le ici.`); }
         }
-      }, 1000);
+      };
+      clearInterval(timer);
+      timer = setInterval(tick, 1000);
+      tick();
     });
     box.querySelector('#addDev').onclick = show(false);
     box.querySelector('#addWeb').onclick = show(true);
@@ -785,7 +858,7 @@ async function tariffsPage() {
   if (!box) return;
   if (ts.error) { box.innerHTML = `<p class="empty">${esc(ts.error)}</p>`; return; }
   box.innerHTML = `<div class="list" style="margin-top:22px">${ts.length ? ts.map(t => `<button class="row" data-id="${esc(t.id_station)}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(tariffText(t.form))}</div></div>${I.chev}</button>`).join('')
-    : '<div class="empty"><b>Aucun tarif relevé.</b>Sur la fiche d\'une borne, « Mon tarif » : recopie ce qu\'elle affiche.</div>'}</div>`;
+    : '<div class="empty"><b>Aucun tarif relevé.</b>Sur la fiche d\'une borne, « Mon tarif » : recopie ce qu\'elle affiche.</div>'}</div>`;
   box.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const t = ts.find(x => x.id_station === b.dataset.id); tariffSheet({ id_station: t.id_station, name: t.name }, tariffsPage); });
 }
 
@@ -967,7 +1040,7 @@ async function refreshCar() {
 
 const VERDICT = { retour: ['Retour', ''], prevoir: ['À prévoir', ''], arret: ['Un arrêt', 'warn'], ok: ['Ça passe', 'ok'], en_charge: ['En charge, ça passe', 'ok'], charge_home: ['Charger avant', 'warn'],
   stop: ['Arrêt recharge', 'warn'], charge_before: ['Charger avant', 'bad'], inconnu: ['?', ''] };
-// lien « Ajouter à Google Agenda » : l'événement s'ouvre déjà rempli, dans le calendrier « Charge Voiture »
+// lien « Ajouter à Google Agenda » : l'événement s'ouvre déjà rempli, dans le calendrier « Charge Voiture »
 function gcalLink(t, calId) {
   const d = new Date(t.depart), e = new Date(d.getTime() + 60 * 60000);
   const f = x => x.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -976,8 +1049,8 @@ function gcalLink(t, calId) {
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
 let CAL = null;
-let CAL_ID = null;  // calendrier « Charge Voiture », connu dès l'accueil
-const asked = new Set();  // une seule question « où exactement ? » par événement (aller et retour partagent la même)
+let CAL_ID = null;  // calendrier « Charge Voiture », connu dès l'accueil
+const asked = new Set();  // une seule question « où exactement ? » par événement (aller et retour partagent la même)
 function tripRow(t, del) {
   const v = t.needs_place && !t.verdict ? ['À préciser', 'warn'] : VERDICT[t.verdict] || VERDICT.inconnu;
   const toCal = del && t.source === 'semaine' && CAL?.connected;
@@ -987,9 +1060,9 @@ function tripRow(t, del) {
   return `<div class="row"><div class="main"><div class="t">${esc(t.title)}${legTxt}</div>
     <div class="s">${when(t.depart)}${t.distance_km ? `, ${fr(t.distance_km)} km${t.round_trip ? ' aller-retour' : ''}` : ''}${t.source === 'agenda' ? ', dans ton calendrier' : ''}</div>
     ${t.headline ? `<div class="s">${esc(t.headline)}</div>` : ''}
-    ${ask ? `<div class="ask wide"><div class="s">Où exactement ? J'ai supposé « ${esc(t.guess || t.where)} ».</div>
+    ${ask ? `<div class="ask wide"><div class="s">Où exactement ? J'ai supposé « ${esc(t.guess || t.where)} ».</div>
       <div class="inline" style="margin-top:8px"><input class="field" data-addr="${esc(t.uid)}" placeholder="Adresse précise, si tu veux"><button class="btn small" data-place="${esc(t.uid)}">OK</button></div>
-      <div class="chips" style="margin-top:8px"><button class="chip" data-keep="${esc(t.uid)}" data-guess="${esc(t.guess || t.where)}">Garder « ${esc(t.guess || t.where)} »</button><button class="chip" data-ignore="${esc(t.uid)}">Pas un trajet</button></div></div>` : ''}
+      <div class="chips" style="margin-top:8px"><button class="chip" data-keep="${esc(t.uid)}" data-guess="${esc(t.guess || t.where)}">Garder « ${esc(t.guess || t.where)} »</button><button class="chip" data-ignore="${esc(t.uid)}">Pas un trajet</button></div></div>` : ''}
     ${toCal ? `<a class="btn small" style="margin-top:8px" target="_blank" rel="noopener" href="${esc(gcalLink(t, CAL.id))}">Ajouter au calendrier</a>` : ''}</div>
     <div class="end"><span class="pill ${v[1]}">${v[0]}</span>${del && t.pid ? `<br><button class="btn small ghost" style="margin-top:6px" data-del="${t.pid}" aria-label="Supprimer">${I.trash}</button>` : ''}</div></div>`;
 }
@@ -1099,7 +1172,7 @@ function climateSheet() {
     b.querySelector('#go').onclick = run(async () => { await api(`/api/comfort/start?temperature=${t}`, { method: 'POST' }); closeSheet(); await loadHome(); rerender(); }, () => `Clim lancée à ${t} °C`);
     const stop = b.querySelector('#stop');
     if (stop) stop.onclick = run(async () => { await api('/api/comfort/stop', { method: 'POST' }); closeSheet(); await loadHome(); rerender(); }, 'Arrêt demandé à la voiture');
-    // « Je pars à » (toujours préparé) et le mode auto (calendrier, trajets) : l'esprit du projet, la voiture prête au départ
+    // « Je pars à » (toujours préparé) et le mode auto (calendrier, trajets) : l'esprit du projet, la voiture prête au départ
     const box = b.querySelector('#climPlan');
     const showPlan = p => {
       const rows = p.planned.map(x => `<div class="row"><div class="main"><div class="t wrap">${esc(x.title)}</div>
@@ -1107,7 +1180,7 @@ function climateSheet() {
         <button class="btn small" data-k="${esc(x.key)}" data-m="${x.manual ? 1 : 0}">${x.manual ? 'Retirer' : 'Pas cette fois'}</button></div>`).join('');
       box.innerHTML = `${rows ? `<label class="label">Prévu</label><div class="list">${rows}</div>` : ''}
         <div class="list" style="margin-top:14px"><label class="row toggle"><div class="main"><div class="t wrap">Mode auto</div>
-        <div class="s">Avant chaque départ connu (ton calendrier « Charge Voiture », tes trajets), la voiture est prête quand tu pars, sans rien demander. Elle ne chauffe que sous ${fr(p.heat_below_c)} °C dehors, ne climatise qu'au-dessus de ${fr(p.cool_above_c)} °C ; une notification arrive avant, pour dire « Pas cette fois ».</div></div>
+        <div class="s">Avant chaque départ connu (ton calendrier « Charge Voiture », tes trajets), la voiture est prête quand tu pars, sans rien demander. Elle ne chauffe que sous ${fr(p.heat_below_c)} °C dehors, ne climatise qu'au-dessus de ${fr(p.cool_above_c)} °C ; une notification arrive avant, pour dire « Pas cette fois ».</div></div>
         <input type="checkbox" id="auto" ${p.auto ? 'checked' : ''}></label></div>`;
       box.querySelectorAll('button[data-k]').forEach(btn => btn.onclick = run(async () => {
         const k = btn.dataset.k;
@@ -1452,7 +1525,7 @@ async function viewMap() {
       say(reach ? portee() : fc.features.length ? '' : 'Aucune borne ici');
     } catch (e) { say(e.message); }
   }
-  // portée : un cercle « aller simple », un « aller-retour », à vol d'oiseau (les routes font environ 30 % de plus)
+  // portée : un cercle « aller simple », un « aller-retour », à vol d'oiseau (les routes font environ 30 % de plus)
   const portee = () => `Portée à vol d'oiseau, d'après les ${fr(home.car.range_km)} km annoncés`;
   function drawRings() {
     rings.clearLayers();
@@ -1497,8 +1570,10 @@ async function viewMap() {
 async function viewTrips() {
   view.innerHTML = `<div class="top"><div><h1>Trajets</h1><p class="where">Dis-moi où tu vas, je m'occupe de la batterie.</p></div></div>
   <section class="block" style="margin-top:22px">
-    <form id="plan"><div class="dest">${I.flag}<input class="field" id="to" placeholder="Où vas-tu ?" autocomplete="off" enterkeyhint="go" aria-label="Destination"></div>
-    <div class="inline" style="margin-top:8px"><input class="field" type="datetime-local" id="dt" aria-label="Départ"><button class="btn primary">Calculer</button></div></form>
+    <form id="plan"><div class="list form">
+      <label class="row">${I.flag}<input class="field bare" id="to" placeholder="Où vas-tu ?" autocomplete="off" enterkeyhint="go" aria-label="Destination"></label>
+      <label class="row"><span class="main">Départ</span><input class="field when" type="datetime-local" id="dt" aria-label="Départ"></label></div>
+    <button class="btn primary wide" style="margin-top:12px">Calculer</button></form>
     <div id="planRes"></div></section>
   <section class="block"><header><h2>À venir</h2><button class="hlink" id="addT">Ajouter</button></header><div class="list" id="trips">${skel(2)}</div>
     <p class="note" id="wk"></p></section>
@@ -1538,7 +1613,7 @@ async function loadWeek() {
   const tl = document.getElementById('trips');
   if (!tl) return;
   CAL = w.calendar || null;
-  document.getElementById('calNote').textContent = CAL?.connected ? 'Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.' : '';
+  document.getElementById('calNote').textContent = CAL?.connected ? 'Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.' : '';
   const st = w.status || {};
   document.getElementById('wk').textContent = st.status === 'none' ? 'Rien de prévu cette semaine, c\'est noté.'
     : st.status === 'answered' ? 'Semaine renseignée.' : w.snooze_until ? `Question de la semaine reportée ${when(w.snooze_until)}.` : '';
@@ -1609,7 +1684,9 @@ function shift(m, k) { let [y, mo] = m.split('-').map(Number); mo += k; if (mo <
 
 async function viewBilan() {
   const [y, mo] = month.split('-').map(Number);
-  view.innerHTML = `<div class="month"><button id="prev" aria-label="Mois précédent">${I.left}</button><h1>${MOIS[mo - 1]} ${y}</h1><button id="next" aria-label="Mois suivant">${I.right}</button></div>
+  view.innerHTML = `<div class="top"><div class="toprow"><h1>Bilan</h1>
+      <div class="month"><button id="prev" aria-label="Mois précédent">${I.left}</button><button id="next" aria-label="Mois suivant">${I.right}</button></div></div>
+    <p class="where mname">${MOIS[mo - 1]} ${y}</p></div>
     <div id="bil"><div class="list" style="margin-top:26px">${skel(4)}</div></div>`;
   document.getElementById('prev').onclick = () => { month = shift(month, -1); viewBilan(); };
   document.getElementById('next').onclick = () => { month = shift(month, 1); viewBilan(); };
@@ -1651,7 +1728,7 @@ async function viewBilan() {
   document.getElementById('allCh')?.addEventListener('click', () => { document.getElementById('monthCharges').innerHTML = inMonth.map(chargeRow).join(''); wire(); });
 }
 
-// un lien « Relier un navigateur » (#/relier?c=...) : la clé de ce navigateur, puis l'appli (9/12/2026)
+// un lien « Relier un navigateur » (#/relier?c=...) : la clé de ce navigateur, puis l'appli (9/12/2026)
 (async () => {
   const m = location.hash.match(/^#\/relier\?c=([\w-]{10,100})$/);
   if (!m) return route();
@@ -1663,5 +1740,5 @@ async function viewBilan() {
   keyAsked = true;
   document.getElementById('view').innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">Lien refusé.</p></div></div>
     <div class="brief"><h2>Ce lien ne marche plus</h2><p>Il est périmé (10 minutes) ou a déjà servi. Demandes-en un nouveau sur un
-    appareil déjà relié : Plus, Appareils, « Relier un navigateur ».</p></div>`;
+    appareil déjà relié : Plus, Appareils, « Relier un navigateur ».</p></div>`;
 })();

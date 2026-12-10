@@ -98,6 +98,24 @@ struct Glance: Codable, Equatable {
         }
     }
 
+    /// La voiture roule (serveur du 10/12/2026) : la ligne la plus utile pour qui conduit, choisie par le serveur
+    /// (arrivée prévue, arrêt conseillé, borne la plus proche, de quoi rentrer, autonomie).
+    struct Drive: Codable, Equatable {
+        var since: String?
+        var km: Double?
+        var start_soc: Double?
+        var soc: Double?
+        var range_km: Double?
+        var kwh_100: Double?
+        var line: String
+        var sub: String?
+        var tone: String
+        var dest: String?
+        var arrive_soc: Double?
+        var eta: String?
+        var source: String?
+    }
+
     var v: Int
     var updated_at: String
     var name: String
@@ -108,6 +126,15 @@ struct Glance: Codable, Equatable {
     var next_trip: Trip?
     var favorite: Favorite?
     var weather: Weather?
+    var drive: Drive? = nil
+
+    /// L'âge du relevé maintenant, en minutes : celui donné par le serveur, plus le temps écoulé depuis sa réponse.
+    /// Un résumé gardé (serveur injoignable, widget) ne prétend plus dater d'il y a 5 min une heure plus tard (10/12/2026).
+    var ageNow: Double? {
+        guard let a = car.age_min else { return nil }
+        guard let sent = Fmt.date(updated_at) else { return a }
+        return a + max(0, Date().timeIntervalSince(sent) / 60)
+    }
 
     /// Exemple pour les aperçus et les widgets avant le premier relevé.
     static let sample = Glance(
@@ -142,6 +169,21 @@ struct Glance: Codable, Equatable {
             favorite: Favorite(id_station: "FRDEMO0000001", name: "Parking du Marché", rank: 1,
                                distance_km: 0.4, free: 0, total: 2, eur_kwh: 0.37),
             weather: Weather(temp: 2, label: "nuageux", icon: "nuage-soleil", trend: "pluie vers 18 h", min: -1, max: 5))
+    }
+
+    /// Le mode démo en route (essais de l'activité du trajet) : la voiture roule vers le week-end à la montagne.
+    static var demoDrive: Glance {
+        var g = demo
+        let iso = ISO8601DateFormatter()
+        g.car.plugged = false; g.car.charging = false; g.car.power_kw = nil; g.car.place = "en route"
+        g.car.soc = 71; g.car.range_km = 286
+        g.charge = nil
+        g.brief = Brief(title: "En route vers la montagne.", detail: nil, tone: "ok")
+        g.drive = Drive(since: iso.string(from: Date().addingTimeInterval(-25 * 60)), km: 31, start_soc: 78, soc: 71,
+                        range_km: 286, kwh_100: 19.6, line: "Arrivée à Chamrousse vers \(Fmt.hm(iso.string(from: Date().addingTimeInterval(40 * 60)))) avec 52 %",
+                        sub: "31 km depuis le départ, 19,6 kWh/100", tone: "ok", dest: "Chamrousse",
+                        arrive_soc: 52, eta: iso.string(from: Date().addingTimeInterval(40 * 60)), source: "voiture")
+        return g
     }
 }
 

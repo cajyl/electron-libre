@@ -117,6 +117,23 @@ class Weather(BaseModel):
     max: float | None = Field(None, description="Plus haute des 12 prochaines heures")
 
 
+class Drive(BaseModel):
+    """La voiture roule (ajouté le 10/12/2026) : la ligne la plus utile pour qui conduit, calculée par le serveur."""
+    since: str | None = Field(None, description="Début du trajet (heure des données de la voiture)")
+    km: float | None = Field(None, description="Kilomètres faits depuis le départ")
+    start_soc: float | None = None
+    soc: float | None = None
+    range_km: float | None = None
+    kwh_100: float | None = Field(None, description="Conso de ce trajet, après 5 km")
+    line: str = Field(..., description="« Arrivée à Chamrousse vers 18 h 40 avec 42 % », « Arrêt conseillé : ... »")
+    sub: str | None = Field(None, description="« 290 km d'autonomie, 19,4 kWh/100 sur ce trajet »")
+    tone: str = Field("ok", description="ok, warn ou bad")
+    dest: str | None = None
+    arrive_soc: float | None = Field(None, description="% prévu à l'arrivée")
+    eta: str | None = Field(None, description="Arrivée prévue (ISO 8601)")
+    source: str | None = Field(None, description="voiture (appli de la voiture, en direct) ou cloud (Renault)")
+
+
 class Glance(BaseModel):
     """Tout ce qu'un widget, une complication de montre ou l'écran CarPlay affiche, en un appel léger."""
     v: int = 1
@@ -129,6 +146,7 @@ class Glance(BaseModel):
     next_trip: Trip | None = Field(None, description="Prochain trajet connu dans les 48 h")
     favorite: Favorite | None = Field(None, description="Meilleure borne favorite à proximité, libre de préférence")
     weather: Weather | None = Field(None, description="Météo à la voiture (ajouté le 8/12/2026)")
+    drive: Drive | None = Field(None, description="Présent seulement quand la voiture roule (ajouté le 10/12/2026)")
 
 
 class Planned(BaseModel):
@@ -202,6 +220,7 @@ class Device(BaseModel):
     created_ts: str | None = None
     last_seen_ts: str | None = None
     role: str = Field("device", description="« owner » : navigateur principal (relie et retire les autres) ; « device » : le reste")
+    current: bool = Field(False, description="Vrai : l'appareil qui fait la demande (« Cet appareil »)")
 
 
 class WelcomeIn(BaseModel):
@@ -241,6 +260,50 @@ class ReadingIn(BaseModel):
 class ReadingOut(BaseModel):
     stored: bool
     session: str = Field(..., description="Effet sur le suivi de charge : start, update, close ou none")
+
+
+class PushIn(BaseModel):
+    """Ce qu'une appli iPhone envoie à chaque lancement (10/12/2026). Un champ absent ne change rien."""
+    bundle: str = Field(..., max_length=120, description="Identifiant de l'appli (sujet des envois d'Apple)")
+    env: str = Field(..., pattern="^(sandbox|production)$", description="sandbox (appli installée par Xcode) ou production")
+    device_token: str | None = Field(None, max_length=400, description="Jeton de l'appareil (pastille, réveil discret)")
+    widgets_token: str | None = Field(None, max_length=400, description="Jeton des widgets (iOS 26)")
+    start_tokens: dict[str, str] | None = Field(None, description="Jetons pour démarrer une activité : charge, trip")
+    prefs: dict[str, bool] | None = Field(None, description="badge, live_charge, live_trip")
+    activities_enabled: bool | None = Field(None, description="Activités en direct permises par iOS (diagnostic)")
+    activities: dict[str, int] | None = Field(None, description="Activités ouvertes en ce moment : trip, charge (diagnostic)")
+
+
+class PushActivityIn(BaseModel):
+    kind: str = Field(..., pattern="^(charge|trip)$")
+    activity_id: str | None = Field(None, max_length=80)
+    token: str | None = Field(None, max_length=400, description="Absent : l'activité est terminée sur l'iPhone")
+
+
+class PushOut(BaseModel):
+    ready: bool = Field(..., description="Le serveur a sa clé APNs : il peut envoyer")
+    prefs: dict[str, bool] = Field(default_factory=dict, description="Ce que cet appareil reçoit")
+    devices: int = 0
+    last_ok: str | None = None
+    last_error: str | None = None
+    channels: dict[str, str] = Field(default_factory=dict,
+                                     description="Canaux de diffusion des activités (trip, charge) pour cet appareil")
+
+
+class SettingsIn(BaseModel):
+    poll_driving: bool | None = Field(None, description="Relevé serré (5 min) quand la voiture est éveillée")
+
+
+class SettingsOut(BaseModel):
+    poll_driving: bool
+    poll_minutes: dict[str, float] = Field(..., description="Rythmes des relevés : repos, branchée, éveillée, maintenant")
+    awake: bool = Field(False, description="La voiture est éveillée (ou annoncée) en ce moment")
+    moving: bool = False
+    quota_hits: int = Field(0, description="Refus de Renault pour excès de demandes, depuis le début")
+
+
+class AwakeIn(BaseModel):
+    minutes: int = Field(30, ge=5, le=120)
 
 
 class LimitIn(BaseModel):
@@ -413,16 +476,34 @@ def glance(svc, now: datetime | None = None) -> Glance:
                         unplug_by=adv.get("unplug_by"), unplug_reason=adv.get("unplug_reason"))
     b = insights.brief(svc, now)
     trips = svc.upcoming_trip_list(48, now=now)
-    prefs = h.get("prefs") or {}
-    # même nom que l'appli web : le petit nom, sinon le modèle sans la marque ni la batterie (« Scénic E-Tech »)
-    model = re.sub(r"\s+\d+\s*kWh$", "", re.sub(r"^Renault\s+", "", (h.get("profile") or {}).get("name") or "Ma voiture",
-                                                    flags=re.I), flags=re.I)
-    name = prefs.get("nickname") or model
-    return Glance(updated_at=now.astimezone(timezone.utc).isoformat(timespec="seconds"), name=name, car=car,
-                  limit_pct=h.get("limit"), charge=charge,
+    return Glance(updated_at=now.astimezone(timezone.utc).isoformat(timespec="seconds"), name=car_name(svc, h),
+                  car=car, limit_pct=h.get("limit"), charge=charge,
                   brief=Brief(title=b.get("title") or "", detail=b.get("detail"), tone=b.get("tone") or "ok"),
                   next_trip=_trip(trips[0]) if trips else None,
-                  favorite=_favorite(svc, c.get("lat"), c.get("lon")), weather=_weather(svc, now))
+                  favorite=_favorite(svc, c.get("lat"), c.get("lon")), weather=_weather(svc, now),
+                  drive=_drive(svc, now))
+
+
+def car_name(svc, h: dict | None = None) -> str:
+    """Même nom que l'appli web : le petit nom, sinon le modèle sans la marque ni la batterie (« Scénic E-Tech »)."""
+    h = h or svc.home_summary()
+    prefs = h.get("prefs") or {}
+    model = re.sub(r"\s+\d+\s*kWh$", "", re.sub(r"^Renault\s+", "", (h.get("profile") or {}).get("name") or "Ma voiture",
+                                                    flags=re.I), flags=re.I)
+    return prefs.get("nickname") or model
+
+
+def _drive(svc, now) -> Drive | None:
+    from . import drive
+    try:
+        ds = drive.state(svc, now.astimezone(timezone.utc))
+        live = drive.live(svc, now, ds)
+    except Exception:  # noqa: BLE001  (le trajet ne doit jamais faire tomber le résumé)
+        log.exception("trajet en direct")
+        return None
+    if not live:
+        return None
+    return Drive(**{k: live.get(k) for k in Drive.model_fields if k != "source"}, source=ds.get("source"))
 
 
 def _weather(svc, now) -> Weather | None:
@@ -525,7 +606,10 @@ def router(svc, auth: Callable) -> APIRouter:
 
     @r.post("/vehicle/readings", response_model=ReadingOut, summary="Envoyer un relevé depuis une appli")
     async def post_reading(reading: ReadingIn):
-        return ingest(svc, reading)
+        out = ingest(svc, reading)
+        if out.stored:
+            await svc.after_state(latest_state(svc.con))
+        return out
 
     @r.get("/charge", response_model=Charge | None, summary="La charge en cours, ou rien")
     async def get_charge():
@@ -649,10 +733,14 @@ def router(svc, auth: Callable) -> APIRouter:
         return PairingOut(url=url, svg=devices.qr_svg(url), web_url=web, web_svg=devices.qr_svg(web),
                           expires=expires.isoformat(timespec="seconds"))
 
-    @r.get("/devices", response_model=list[Device], summary="Les appareils reliés")
-    async def get_devices():
+    def _devices(request: Request) -> list[Device]:
         from . import devices
-        return [Device(**d) for d in devices.listing(svc.con)]
+        me = getattr(request.state, "principal", None)
+        return [Device(**d, current=me == f"device:{d['id']}") for d in devices.listing(svc.con)]
+
+    @r.get("/devices", response_model=list[Device], summary="Les appareils reliés")
+    async def get_devices(request: Request):
+        return _devices(request)
 
     @r.delete("/devices/{did}", response_model=list[Device], summary="Retirer un appareil (sa clé ne marche plus)")
     async def delete_device(did: int, request: Request):
@@ -663,7 +751,7 @@ def router(svc, auth: Callable) -> APIRouter:
                                      "(secours : `chargeplan unpair` sur le serveur)")
         if not devices.revoke(svc.con, did):
             raise HTTPException(404, "appareil inconnu ou déjà retiré")
-        return [Device(**d) for d in devices.listing(svc.con)]
+        return _devices(request)
 
     @r.get("/climate", response_model=ClimatePlan, summary="La clim avant les départs : mode auto, prévu, départs notés")
     async def get_climate():
@@ -723,7 +811,83 @@ def router(svc, auth: Callable) -> APIRouter:
             raise HTTPException(400, str(e)) from e
         return notifs(svc)
 
+    # ---- notifications d'Apple, rythme des relevés (10/12/2026)
+    def _device_id(request: Request) -> int:
+        p = getattr(request.state, "principal", "") or ""
+        return int(p.split(":", 1)[1]) if p.startswith("device:") else 0
+
+    def _push_out(request: Request, prefs: dict | None = None) -> PushOut:
+        from . import push
+        st = push.status(svc)
+        mine = [d for d in push.devices(svc.con) if d["device_id"] == _device_id(request)]
+        if prefs is None:
+            prefs = mine[0]["prefs"] if mine else dict(push.PREFS)
+        chans = push.channels(svc.con, mine[0]["env"], mine[0]["bundle"]) if mine else {}
+        return PushOut(ready=st["ready"], prefs=prefs, devices=st["devices"], last_ok=st["last_ok"],
+                       last_error=st["last_error"], channels=chans)
+
+    @r.get("/push", response_model=PushOut, summary="Les notifications d'Apple : prêtes ou pas, ce que reçoit cet appareil")
+    async def get_push(request: Request):
+        return _push_out(request)
+
+    @r.post("/push", response_model=PushOut, summary="Enregistrer les jetons et les envies d'un iPhone (à chaque lancement)")
+    async def post_push(body: PushIn, request: Request):
+        from . import push
+        try:
+            prefs = push.register(svc.con, _device_id(request), body.bundle, body.env, body.device_token,
+                                  body.widgets_token, body.start_tokens, body.prefs)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        if body.activities_enabled is not None or body.activities is not None:
+            push.note_diag(svc.con, _device_id(request), body.activities_enabled, body.activities)
+        # les canaux des activités, pour que l'appli y abonne aussi celles qu'elle ouvre elle-même
+        keys = push.sender(svc)
+        from . import apns
+        if isinstance(keys, apns.Keys) and keys.by_env.get(body.env):
+            async with apns.client() as c:
+                for kind in ("trip", "charge"):
+                    await push.ensure_channel(svc, keys, c, body.env, body.bundle, kind)
+        return _push_out(request, prefs)
+
+    @r.post("/push/activity", response_model=PushOut, summary="Le jeton d'une activité en direct en cours (ou sa fin)")
+    async def post_push_activity(body: PushActivityIn, request: Request):
+        from . import push
+        try:
+            push.activity(svc.con, _device_id(request), body.kind, body.activity_id, body.token)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return _push_out(request)
+
+    def _settings() -> SettingsOut:
+        from . import db, drive
+        v = svc.cfg["vehicle"]
+        ds = drive.state(svc)
+        return SettingsOut(poll_driving=drive.tight_enabled(svc),
+                           poll_minutes={"repos": v["poll_minutes"], "branchee": v["poll_minutes_charging"],
+                                         "eveillee": v.get("poll_minutes_driving") or 0,
+                                         "maintenant": drive.poll_minutes(svc)},
+                           awake=ds["awake"], moving=ds["moving"],
+                           quota_hits=int(db.get_meta(svc.con, "vehicle:quota_hits", "0") or 0))
+
+    @r.get("/settings", response_model=SettingsOut, summary="Réglages du serveur qui concernent les relevés")
+    async def get_settings():
+        return _settings()
+
+    @r.post("/settings", response_model=SettingsOut, summary="Changer un réglage du serveur")
+    async def post_settings(body: SettingsIn):
+        from . import drive
+        if body.poll_driving is not None:
+            drive.set_tight(svc, body.poll_driving)
+        return _settings()
+
+    @r.post("/vehicle/awake", response_model=ActionOut,
+            summary="« Je prends la voiture » : relevés serrés pendant 30 min (raccourci, automatisation CarPlay)")
+    async def post_awake(body: AwakeIn | None = None):
+        from . import drive
+        until = drive.hint(svc, body.minutes if body else 30)
+        return ActionOut(ok=True, detail=f"relevés serrés jusqu'à {datetime.fromisoformat(until).astimezone(svc.tz):%H:%M}")
+
     return r
 
 
-__all__ = ["router", "glance", "ingest", "Glance", "ReadingIn"]
+__all__ = ["router", "glance", "ingest", "car_name", "Glance", "ReadingIn"]

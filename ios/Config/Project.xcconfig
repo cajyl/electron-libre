@@ -2,4 +2,15 @@
 // Identifiant de base de l'appli (les widgets, la montre, le groupe d'applis et le trousseau en dérivent).
 // Pour signer avec ta propre équipe Apple, remplace-le dans Signing.local.xcconfig.
 EL_BUNDLE_ID = com.cajyl.electronlibre
+// Notifications d'Apple (pastille, widgets et activités tenus à jour par ton serveur) : activées par défaut. Xcode les
+// ajoute à l'identifiant de l'appli s'il est connecté au compte de l'équipe. Sans compte connecté, mettre
+// EL_PUSH_VARIANT = -sans-push dans Signing.local.xcconfig (tout le reste marche, mis à jour à l'ouverture).
+EL_PUSH_VARIANT =
+// Signature de l'appli et de ses widgets : automatique (Xcode connecté au compte de l'équipe). Un poste sans compte
+// dans Xcode peut signer avec des profils faits sur developer.apple.com : dans Signing.local.xcconfig,
+// EL_APP_SIGN_STYLE = Manual et EL_APP_PROFILE = <nom du profil> (de même pour WIDGETS).
+EL_APP_SIGN_STYLE = Automatic
+EL_APP_PROFILE =
+EL_WIDGETS_SIGN_STYLE = Automatic
+EL_WIDGETS_PROFILE =
 #include? "Signing.local.xcconfig"

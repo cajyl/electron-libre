@@ -158,7 +158,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         log.warning("sujet ntfy de %d caractères sans jeton : n'importe qui peut le deviner et lire tes alertes ; "
                     "prends un nom long et imprévisible, ou ton propre ntfy avec un jeton", len(n["topic"]))
 
-    def auth(request: Request):
+    async def auth(request: Request):
+        # async : dans la boucle principale, comme les routes. En fil à part (fonction simple), la vérification
+        # touchait la connexion SQLite en même temps qu'elles : « bad parameter or other API misuse » quand l'iPhone
+        # envoie plusieurs requêtes à la fois (10/12/2026)
         src = failures.source(request)
         got = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         if not got and request.method in ("GET", "HEAD"):
