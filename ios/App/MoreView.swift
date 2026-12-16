@@ -118,7 +118,7 @@ struct MoreView: View {
                 }
             }
             .navigationTitle("Plus")
-            .toggleStyle(SwitchToggleStyle(tint: Look.toggle))  // le vert des interrupteurs d'iOS
+            .toggleStyle(SwitchToggleStyle(tint: Look.toggle))  // allumés : la lumière de l'énergie
             .task(id: store.epoch) { await load() }
             .refreshable { await load() }
         }

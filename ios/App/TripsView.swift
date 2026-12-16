@@ -83,10 +83,11 @@ private struct TripCard: View {
     var body: some View {
         let v = Verdict.label(t)
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.body.weight(.semibold))
-                Spacer()
-                Pill(text: v.0, color: v.1)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                // le titre passe à la ligne plutôt que d'être coupé ; l'étiquette garde sa taille
+                Text(title).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Pill(text: v.0, color: v.1).fixedSize()
             }
             Text(sub.unbreakable).font(.subheadline).foregroundStyle(.secondary)
             if let h = t.headline { Text(h.unbreakable).font(.subheadline) }
@@ -126,10 +127,13 @@ private struct ForecastCard: View {
             Chart {
                 ForEach(Array(before.enumerated()), id: \.offset) { _, p in
                     AreaMark(x: .value("Jour", p.d), y: .value("%", p.soc))
-                        .foregroundStyle(LinearGradient(colors: [Look.charge.opacity(0.22), .clear], startPoint: .top, endPoint: .bottom))
+                        .foregroundStyle(LinearGradient(colors: [Look.charge.opacity(0.32), Look.chargeDeep.opacity(0.08), .clear],
+                                                        startPoint: .top, endPoint: .bottom))
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Jour", p.d), y: .value("%", p.soc), series: .value("Partie", "avant"))
-                        .foregroundStyle(Look.charge)
+                        // la courbe dans la matière de l'énergie : claire en haut, profonde quand la batterie baisse
+                        .foregroundStyle(LinearGradient(colors: [Look.chargeIce, Look.charge, Look.chargeDeep],
+                                                        startPoint: .top, endPoint: .bottom))
                         .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .interpolationMethod(.monotone)
                 }

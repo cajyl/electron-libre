@@ -1105,7 +1105,8 @@ function forecastSvg(fc) {
     mark = `<circle class="mk" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5"/><text class="lab amber" x="${(anchor === 'middle' ? x : anchor === 'start' ? x - 4 : x + 4).toFixed(1)}" y="${(y + 21).toFixed(1)}" text-anchor="${anchor}">${lab}</text>`;
   }
   return `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Batterie prévue sur sept jours">
-    <defs><linearGradient id="fcArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--charge);stop-opacity:.28"/><stop offset="1" style="stop-color:var(--charge);stop-opacity:0"/></linearGradient></defs>
+    <defs><linearGradient id="fcArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--charge);stop-opacity:.32"/><stop offset="1" style="stop-color:var(--volt-deep);stop-opacity:0"/></linearGradient>
+      <linearGradient id="fcLine" gradientUnits="userSpaceOnUse" x1="0" y1="${Y(100)}" x2="0" y2="${Y(0)}"><stop offset="0" style="stop-color:var(--volt-ice)"/><stop offset=".55" style="stop-color:var(--volt)"/><stop offset="1" style="stop-color:var(--volt-deep)"/></linearGradient></defs>
     ${sepX}
     <line class="grid" x1="${L}" x2="${W - R}" y1="${Y(100)}" y2="${Y(100)}"/><line class="grid" x1="${L}" x2="${W - R}" y1="${Y(50)}" y2="${Y(50)}"/>
     <line class="grid" x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}"/>

@@ -63,7 +63,7 @@ struct ChargersView: View {
         Map(position: $position) {
             if let car {
                 Annotation("Ta voiture", coordinate: car) {
-                    Circle().fill(Look.accent).frame(width: 16, height: 16)
+                    Circle().fill(Look.charge).frame(width: 16, height: 16)
                         .overlay(Circle().strokeBorder(.white, lineWidth: 3))
                         .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
                 }
@@ -180,8 +180,8 @@ struct StationRow: View {
             if let r = s.favorite_rank {
                 // une favorite : son rang dans un rond cerné, et son état juste à côté
                 // dans le même rond que les pictogrammes des autres lignes : les textes s'alignent d'une liste à l'autre
-                Text("\(r)").font(.subheadline.weight(.bold)).monospacedDigit().foregroundStyle(.white)
-                    .frame(width: Look.badge, height: Look.badge).background(Look.accent, in: Circle())
+                Text("\(r)").font(.subheadline.weight(.bold)).monospacedDigit().foregroundStyle(.black)
+                    .frame(width: Look.badge, height: Look.badge).background(.white, in: Circle())
                     .overlay(alignment: .bottomTrailing) { Dot(s: s, size: 9).offset(x: 2, y: 2) }
             } else {
                 Dot(s: s).frame(width: Look.badge)
@@ -249,13 +249,22 @@ struct StationSheet: View {
 }
 
 /// Une étiquette : du verre cerné d'un filet ; le texte en bleu allumé si c'est une bonne nouvelle, sinon blanc ou gris.
+/// Une étiquette : le texte en blanc, et sa couleur en petit point devant (la lumière de l'énergie pour « ça passe »,
+/// « libre », rouge pour un problème) ; une étiquette neutre n'a pas de point (16/12/2026).
 struct Pill: View {
     let text: String
     let color: Color
     var body: some View {
-        Text(text).font(.footnote.weight(.semibold)).foregroundStyle(color)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Look.track, in: Capsule())
+        HStack(spacing: 6) {
+            if color == Look.charge {
+                Circle().fill(Look.energyGlyph).frame(width: 7, height: 7)
+            } else if ![Color.white, .primary, .secondary, Look.text2].contains(color) {
+                Circle().fill(color).frame(width: 7, height: 7)
+            }
+            Text(text).font(.footnote.weight(.semibold)).foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(Look.track, in: Capsule())
     }
 }
 

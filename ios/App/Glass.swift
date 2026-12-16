@@ -4,16 +4,19 @@ import SwiftUI
 // Le verre est pour ce qui se touche (boutons, commandes) ; le contenu se pose sur les cartes des listes groupées
 // (Look.card), comme dans les applis d'Apple. Refonte du 10/12/2026.
 
-/// Le bouton principal (« Y aller », « Lancer maintenant ») : le verre teinté du bleu d'iOS, sur toute la largeur.
+/// Le bouton principal (« Y aller », « Lancer maintenant ») : une capsule blanche, le texte en noir, sur toute la
+/// largeur, comme les boutons principaux des applis des grandes marques (16/12/2026).
 struct GlowButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(.black)
             .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Capsule().fill(.white))
             .contentShape(Capsule())
-            .glassEffect(.regular.tint(Look.accent).interactive(), in: .capsule)
-            .opacity(configuration.isPressed ? 0.85 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 1), value: configuration.isPressed)
     }
 }
 

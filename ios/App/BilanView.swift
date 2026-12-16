@@ -125,7 +125,7 @@ struct BilanView: View {
                     GeometryReader { g in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Look.track)
-                            Capsule().fill(Look.charge).frame(width: g.size.width * b.kwh_100 / maxV)
+                            Capsule().fill(Look.energy()).frame(width: g.size.width * b.kwh_100 / maxV)
                         }
                     }
                     .frame(height: 6)
@@ -186,7 +186,7 @@ private struct ChargeRow: View {
                     Capsule().fill(Look.track)
                     // rapide : le trait allumé ; lente : un trait blanc discret
                     Group {
-                        if c.fast { Capsule().fill(Look.charge) } else { Capsule().fill(Color.secondary) }
+                        if c.fast { Capsule().fill(Look.energy()) } else { Capsule().fill(Color.white.opacity(0.35)) }
                     }
                     .frame(width: max(5, g.size.width * (b - a))).offset(x: g.size.width * a)
                 }

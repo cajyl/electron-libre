@@ -107,17 +107,28 @@ Identifiants des appareils : `xcrun devicectl list devices`.
 
 ## Le style
 
-Depuis le 10/12/2026, **le standard d'iOS 26, sans rien réinventer** (demande d'Augustin : « que tout utilisateur
+Depuis le 10/12/2026, **le standard d'iOS 26, sans rien réinventer**, et depuis le 16/12/2026 la finition des applis
+des grandes marques (demande d'Augustin : « que tout utilisateur
 d'iPhone se sente dans un environnement connu », comme les applis d'Apple et de Tesla) :
 
-- **Les couleurs du système** (`Shared/Look.swift`) : le bleu d'iOS pour ce qui se touche (`Look.accent`) et pour
-  l'énergie (`Look.charge` : batterie, charge ; le vert détonnait à côté du bleu, retour d'Augustin), le vert d'iOS
-  pour les interrupteurs seulement (`Look.toggle`), le rouge pour le danger (batterie sous 20 %, trajet impossible). Le texte et les fonds sont ceux du système (étiquettes secondaire et tertiaire,
-  cartes des listes groupées). **Plus aucun halo** : `.glow()` ne fait plus rien, `Neon` et `NeonDisc` sont pleins.
+- **Une seule lumière : l'électricité** (passe sur la forme du 16/12/2026, retour d'Augustin : « le bleu en aplat
+  fait un peu cheapos », viser les applis des grandes marques, Tesla en tête). Dans `Shared/Look.swift` :
+  - **blanc** pour ce qui se touche (`Look.accent` : liens, boutons, onglet choisi), comme les applis de Tesla,
+    Porsche ou Lucid ; le bouton principal est une capsule blanche, texte noir (`GlowButton`) ;
+  - **l'énergie** est la seule couleur : un bleu électrique en Display P3 (`Look.charge`, plus profond et plus
+    lumineux que le bleu d'iOS), posé en **matière** et jamais en aplat : `Look.energy` (cobalt au départ, bleu glacier
+    au bord du niveau) pour les jauges et les barres, `Look.energyGlyph` pour les pictogrammes (éclair, prise,
+    ventilateur), une perle de verre éclairée pour la pastille de la charge (`NeonDisc`) ; les interrupteurs allumés
+    prennent la même lumière (`Look.toggle`, plus de vert) ;
+  - le **rouge** pour le danger, dans la même matière ; le texte et les fonds sont ceux du système ;
+  - les étiquettes (« Ça passe », « 2/4 libres ») sont blanches, leur couleur en petit point devant (`Pill`) ;
+  - **plus aucun halo** : `.glow()` ne fait rien.
 - **Le verre d'iOS 26 (Liquid Glass)** pour ce qui se touche seulement (`App/Glass.swift`) : commandes rondes de
-  l'accueil (teintées de bleu quand elles sont actives), bouton principal (verre teinté de bleu), boutons secondaires,
-  bulles des bornes sur la carte, barres d'onglets et d'outils (celles du système). Le contenu se pose sur les cartes
-  des listes groupées (`panel()`), arrondi de 26 points.
+  l'accueil (traversées par la lumière de l'énergie quand elles sont actives), boutons secondaires, bulles des bornes
+  sur la carte, barres d'onglets et d'outils (celles du système). Le contenu se pose sur les cartes des listes
+  groupées (`panel()`), arrondi de 26 points.
+- **Les chiffres** : grands et fins (`Look.display` : 72 points, graisse fine, approche resserrée), comme les compteurs
+  des applis des grandes marques ; pictogrammes des lignes et des commandes en graisse fine.
 - **Les composants du système** : grand titre et sous-titre de la barre de navigation sur chaque onglet (plus de
   titre maison), boutons des barres d'outils (« + » des trajets, flèches du mois), feuilles d'iOS sans fond imposé.
   **Bornes, Trajets, Bilan et Plus sont de vraies listes groupées d'iOS** (`List`, sections, en-têtes et pieds de
@@ -126,7 +137,9 @@ d'iPhone se sente dans un environnement connu », comme les applis d'Apple et de
   puis des lignes simples posées sur le fond (`InfoRows` : charge en cours, climatisation et températures, ma borne,
   prochain trajet, le mois, le compteur), pictogramme blanc à gauche, précision grise, valeur et chevron à droite,
   filet fin qui commence au texte.
-- **La jauge de la batterie** : une piste grise, le niveau en bleu (rouge sous 20 %), le trait de la limite de charge.
+- **La jauge de la batterie** (`LightLine`) : une piste sombre et un tube de lumière jusqu'au niveau, un reflet fin sur
+  le dessus ; pendant une charge, une lueur la parcourt lentement (coupée avec « Réduire les animations ») ; le trait
+  de la limite de charge.
 - **La voiture** : le rendu officiel posé sur un sol éclairé comme un plateau de showroom (projecteur neutre, dégradé
   elliptique), une ombre de contact sous les pneus et un reflet net près du sol qui s'efface (45 % de sa hauteur,
   62 % d'opacité au départ). Avant, le reflet d'une voiture sombre se perdait dans le noir.

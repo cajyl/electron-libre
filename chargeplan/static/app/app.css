@@ -1,7 +1,10 @@
 /* Électron libre, appli web : le standard d'iOS 26 en mode sombre, rien de réinventé (refonte du 10/12/2026, la même
    que l'appli iPhone, demande d'Augustin : « que tout utilisateur d'iPhone se sente dans un environnement connu »).
-   - Les couleurs du système : le bleu d'iOS pour ce qui se touche ET pour la batterie (jauge, charge), le rouge
-     seulement pour le danger (batterie sous 20 %, trajet impossible), le vert des interrupteurs d'iOS.
+   - Une seule lumière, l'électricité (passe sur la forme du 16/12/2026 : « le bleu en aplat fait un peu cheapos ») :
+     blanc pour ce qui se touche (liens, boutons, onglet choisi), comme les applis de Tesla, Porsche ou Lucid ; la
+     couleur est réservée à l'énergie (jauge, charge, interrupteurs allumés), posée en matière (--energy : cobalt au
+     départ, bleu glacier au niveau, un reflet sur le dessus), en Display P3 sur les écrans qui le savent ; le rouge
+     seulement pour le danger, dans la même matière.
    - Aucun halo, aucun néon : barres et jauges pleines et nettes.
    - Le verre (Liquid Glass) pour ce qui se touche et flotte seulement : barre d'onglets, boutons ronds, feuilles,
      tiroir. Le contenu se pose sur les cellules des listes groupées (#1C1C1E) ou directement sur le fond.
@@ -18,19 +21,27 @@
   --text: #fff;
   --text-2: rgba(235, 235, 245, .6);
   --text-3: rgba(235, 235, 245, .3);
-  --charge: #0a84ff;             /* LE bleu d'iOS : ce qui se touche et la batterie */
+  --accent: #fff;                /* ce qui se touche */
+  --volt: #2a78ff;               /* l'électricité (P3 plus bas) */
+  --volt-deep: #0a2fb8;          /* le départ du tube de lumière */
+  --volt-ice: #a8deff;           /* le bord du niveau */
+  --red-deep: #8a0a12;
+  --red-ice: #ffa89c;
+  --energy: linear-gradient(90deg, var(--volt-deep), var(--volt) 72%, var(--volt-ice));
+  --energy-red: linear-gradient(90deg, var(--red-deep), var(--red) 72%, var(--red-ice));
+  --energy-glyph: linear-gradient(180deg, var(--volt-ice), var(--volt));
+  --charge: var(--volt);         /* petites marques de l'énergie (points, ports) */
   --charge-deep: var(--charge);  /* anciens noms gardés : un seul bleu */
   --charge-hi: var(--charge);
   --charge-core: var(--charge);
   --charge-glow: transparent;    /* plus de halo */
   --halo: none;
-  --volt: var(--charge);
   --volt-glow: transparent;
   --frost: #fff;
   --ember: var(--charge);
   --amber: #fff;
   --red: #ff453a;
-  --green: #30d158;              /* les interrupteurs d'iOS */
+  --green: var(--volt);          /* les interrupteurs allumés : la même lumière */
   --glass: rgba(44, 44, 46, .55);
   --glass-strong: rgba(28, 28, 30, .82);
   --glass-edge: inset 0 0 0 .5px rgba(255, 255, 255, .16), inset 0 1px 0 rgba(255, 255, 255, .14);
@@ -48,6 +59,13 @@
   /* teinte de la voiture (réglée par l'appli selon les préférences) */
   --p0: #959ca7; --p1: #4b5059; --p2: #1d1f24; --p3: #0b0c0f;
   color-scheme: dark;
+}
+
+@supports (color: color(display-p3 1 1 1)) {
+  :root {
+    --volt: color(display-p3 .13 .47 1); --volt-deep: color(display-p3 .02 .14 .7); --volt-ice: color(display-p3 .66 .88 1);
+    --red: color(display-p3 1 .28 .24); --red-deep: color(display-p3 .52 .04 .07); --red-ice: color(display-p3 1 .66 .6);
+  }
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -150,11 +168,14 @@ main.full { max-width: none; padding: 0; }
 
 /* la jauge de la batterie, comme celles d'iOS : une piste grise, le niveau en bleu plein (rouge sous 20 %),
    le trait de la limite de charge ; sous le pourcentage, comme l'appli iPhone */
-.gauge { position: relative; height: 8px; margin: 14px 4% 0; }
+.gauge { position: relative; height: 9px; margin: 14px 4% 0; }
 .gauge .track { position: absolute; inset: 0; background: var(--plate-3); border-radius: 4px; }
 .gauge .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 4px; transform-origin: 0 50%;
-  background: var(--charge); transition: transform 1.2s var(--ease), background .6s; }
-.gauge.crit .fill { background: var(--red); }
+  background: var(--energy); transition: transform 1.2s var(--ease), background .6s; }
+.gauge .fill::before {               /* le reflet : une fine ligne de lumière sur le dessus du tube */
+  content: ""; position: absolute; left: 4px; right: 4px; top: 1px; height: 45%; border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0)); }
+.gauge.crit .fill { background: var(--energy-red); }
 .gauge.charging .fill::after {       /* en charge : un reflet clair qui avance, discret, sans lueur */
   content: ""; position: absolute; inset: 0; border-radius: inherit;
   background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, .28) 50%, transparent 100%); background-size: 40% 100%;
@@ -171,10 +192,10 @@ main.full { max-width: none; padding: 0; }
 @keyframes materialize { from { opacity: 0; transform: translateY(6px) scale(.985); filter: blur(8px); } }
 
 .readout { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 4% 0; position: relative; }
-.soc { font: 600 64px/1 var(--font-display); letter-spacing: -.02em; display: flex; align-items: baseline; font-feature-settings: "tnum" 0, "lnum" 1; }
-.soc sup { font: 600 24px/1 var(--font-display); letter-spacing: -.01em; color: var(--text-2); margin: 0 0 0 3px; vertical-align: baseline; }
+.soc { font: 300 76px/1 var(--font-display); letter-spacing: -.035em; display: flex; align-items: baseline; font-feature-settings: "tnum" 0, "lnum" 1; }
+.soc sup { font: 300 26px/1 var(--font-display); letter-spacing: -.01em; color: var(--text-2); margin: 0 0 0 3px; vertical-align: baseline; }
 .range { text-align: right; }
-.range b { display: block; font: 600 20px/1.2 var(--font-display); letter-spacing: -.02em; }
+.range b { display: block; font: 400 20px/1.2 var(--font-display); letter-spacing: -.02em; }
 .range b small { font-size: 20px; margin-left: 4px; letter-spacing: 0; }
 .range span { color: var(--text-2); font-size: 13px; letter-spacing: -.006em; white-space: nowrap; }
 .status { margin: 26px 4% 0; color: var(--text-2); font-size: 15px; letter-spacing: -.016em; display: flex; align-items: center; gap: 8px; }
@@ -186,8 +207,13 @@ main.full { max-width: none; padding: 0; }
 /* ---------------------------------------------------------------- le mot du jour */
 .brief { margin: 22px 4% 0; position: relative; }
 .brief.bad h2 { color: var(--red); }
-.brief.charge h2 { color: var(--charge); }
-.brief h2 { position: relative; font: 600 20px/1.25 var(--font-display); letter-spacing: -.023em; margin: 0; text-wrap: balance; }
+.brief.charge h2 { color: var(--text); }
+.brief.charge h2::before {          /* en charge : un éclair de lumière devant la phrase, qui reste blanche */
+  content: ""; display: inline-block; width: .72em; height: .9em; margin-right: .34em; vertical-align: -.1em;
+  background: var(--energy-glyph);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24'%3E%3Cpath d='M11 0 0 14h7l-2 10L18 9h-7z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24'%3E%3Cpath d='M11 0 0 14h7l-2 10L18 9h-7z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.brief h2 { position: relative; font: 500 20px/1.25 var(--font-display); letter-spacing: -.023em; margin: 0; text-wrap: balance; }
 .brief p { position: relative; margin: 6px 0 0; color: var(--text-2); font-size: 15px; line-height: 1.34; letter-spacing: -.016em; text-wrap: pretty; }
 .brief .extra { display: flex; gap: 8px; align-items: flex-start; color: var(--text-2); font-size: 15px; line-height: 1.34; letter-spacing: -.016em; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hair); }
 .brief .extra svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--text-2); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
@@ -211,10 +237,13 @@ main.full { max-width: none; padding: 0; }
 .ctl:active i { transform: scale(.93); }
 .ctl.on { color: var(--text); }
 /* actif (clim en marche, charge en cours) : le verre teinté du bleu d'iOS, sans halo */
-.ctl.on i, .ctl.warm i, .ctl.cold i { color: #fff; background: rgba(10, 132, 255, .88); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .3), inset 0 1px 0 rgba(255, 255, 255, .3); }
+/* allumée : le verre traversé par la lumière de l'énergie (comme l'iPhone), un reflet sur le haut, pas d'aplat */
+.ctl.on i, .ctl.warm i, .ctl.cold i { color: #fff;
+  background: linear-gradient(160deg, color-mix(in oklab, var(--volt-ice) 70%, transparent), color-mix(in oklab, var(--volt) 82%, transparent) 48%, color-mix(in oklab, var(--volt-deep) 90%, transparent));
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .32), inset 0 1px 0 rgba(255, 255, 255, .42); }
 .ctl[disabled] { opacity: .32; pointer-events: none; }
 
-.ctl svg, .tabs svg, .fresh svg, .btn svg, .ico { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ctl svg, .tabs svg, .fresh svg, .btn svg, .ico { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------------------------------------------------------------- sous la voiture, les lignes à la manière de Tesla */
 .tl { display: block; margin: 26px 0 0; }
@@ -234,7 +263,7 @@ main.full { max-width: none; padding: 0; }
 .block > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 16px 8px; }
 .block h2 { font: 600 15px/1.3 var(--font); letter-spacing: -.016em; margin: 0; color: var(--text-2); }
 .block header small, .block header a { color: var(--text-2); font-size: 13px; letter-spacing: -.006em; }
-.block header a { color: var(--charge); font-size: 15px; }
+.block header a { color: var(--accent); font-size: 15px; }
 .list { background: var(--plate); border-radius: var(--r-lg); overflow: hidden; }
 .row { display: flex; gap: 14px; align-items: center; padding: 13px 16px; min-height: 52px; width: 100%; text-align: left; position: relative; }
 .row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; border-top: .5px solid var(--hair); }
@@ -254,7 +283,8 @@ button.row:active, a.row:active { background: var(--plate-2); }
 
 .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--plate-3); color: var(--text); white-space: nowrap; letter-spacing: .005em; }
 /* une étiquette : la capsule grise d'iOS ; texte bleu si c'est une bonne nouvelle, rouge si c'est grave */
-.pill.ok { color: var(--charge); }
+.pill.ok { color: var(--text); }
+.pill.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--energy-glyph); flex: none; }
 .pill.warn { color: var(--text); }
 .pill.bad { color: var(--red); }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
@@ -266,13 +296,13 @@ button.row:active, a.row:active { background: var(--plate-2); }
 .row.fav { align-items: flex-start; }
 .row.fav .t { white-space: normal; text-wrap: balance; font-weight: 600; }
 .rank { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; margin-top: 1px;
-  font: 700 14px/1 var(--font); color: #fff; background: var(--charge); }
+  font: 700 14px/1 var(--font); color: #000; background: #fff; }
 .pts { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .pt { display: flex; align-items: center; gap: 7px; font-size: 13px; letter-spacing: -.006em; color: var(--text-2); }
 .pt i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
 .pt.ok { color: var(--text); } .pt.ok i { background: var(--charge); }
 .pt.warn i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-2); } .pt.bad i { background: var(--red); } .pt.off { color: var(--text-3); }
-.pin.fav { color: var(--charge); }
+.pin.fav { color: var(--text); }
 
 /* squelettes de chargement */
 .skel-row { height: 64px; position: relative; overflow: hidden; }
@@ -288,7 +318,7 @@ button.row:active, a.row:active { background: var(--plate-2); }
 .forecast .grid { stroke: rgba(255, 255, 255, .08); stroke-width: 1; }
 .forecast .floor { stroke: rgba(255, 255, 255, .4); stroke-width: 1; stroke-dasharray: 3 4; }
 .forecast .area { fill: url(#fcArea); }
-.forecast .line { fill: none; stroke: var(--charge); stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
+.forecast .line { fill: none; stroke: url(#fcLine); stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
 .forecast .line.after { stroke: rgba(255, 255, 255, .28); filter: none; stroke-dasharray: 2 5; stroke-width: 1.6; }
 .forecast .ax { fill: var(--text-2); font: 500 11px var(--font); }
 .forecast .ax.today { fill: var(--text-2); }
@@ -301,7 +331,7 @@ button.row:active, a.row:active { background: var(--plate-2); }
 
 /* ---------------------------------------------------------------- la charge en direct */
 .live { margin-top: 22px; border-radius: var(--r-xl); padding: 18px; position: relative; overflow: hidden; background: var(--plate); }
-.live .kw { font: 600 48px/.95 var(--font-display); letter-spacing: -.02em; }
+.live .kw { font: 300 52px/.95 var(--font-display); letter-spacing: -.035em; }
 .live .kw small { font: 400 17px var(--font); color: var(--text-2); letter-spacing: 0; margin-left: 4px; }
 .live .src { margin: 6px 0 0; font-size: 13px; letter-spacing: -.006em; color: var(--text-2); }
 .live .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
@@ -328,11 +358,11 @@ button.row:active, a.row:active { background: var(--plate-2); }
 /* les boutons d'iOS 26 : des capsules ; le principal en bleu d'iOS, les autres en gris du système */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 999px; padding: 14px 20px; min-height: 50px;
   font-weight: 600; letter-spacing: -.024em; background: var(--plate-3); color: var(--text); transition: transform .1s ease-out, opacity .2s; }
-.btn.primary { background: var(--charge); color: #fff; }
-.btn.go { color: #fff; background: var(--charge); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22); }
+.btn.primary { background: #fff; color: #000; }
+.btn.go { color: #000; background: #fff; }
 .btn.wide { width: 100%; }
 .btn.small { padding: 8px 14px; min-height: 36px; font-size: 15px; letter-spacing: -.016em; }
-.btn.ghost { background: transparent; color: var(--charge); }
+.btn.ghost { background: transparent; color: var(--accent); }
 .btn:active { transform: scale(.975); }
 .btn[disabled] { opacity: .4; }
 .btn svg { width: 18px; height: 18px; }
@@ -379,12 +409,12 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
 .sheet .chip { background: var(--plate-3); }
 .sheet .chip.on { background: var(--text); }
 .sheet .field { background: rgba(118, 118, 128, .16); }
-.big-out { text-align: center; font: 600 58px/1 var(--font-display); letter-spacing: -.02em; margin: 10px 0 2px; }
+.big-out { text-align: center; font: 300 64px/1 var(--font-display); letter-spacing: -.035em; margin: 10px 0 2px; }
 .big-out small { font-size: 26px; color: var(--text-2); letter-spacing: 0; margin-left: 4px; }
 .stepper { display: flex; align-items: center; justify-content: center; gap: 26px; margin: 14px 0 18px; }
 .stepper button { width: 54px; height: 54px; border-radius: 50%; background: var(--plate-3); font-size: 26px; font-weight: 400; }
 .stepper button:active { transform: scale(.94); }
-.stepper output { font: 600 58px/1 var(--font-display); min-width: 150px; text-align: center; letter-spacing: -.02em; transition: color .4s; }
+.stepper output { font: 300 64px/1 var(--font-display); min-width: 150px; text-align: center; letter-spacing: -.035em; transition: color .4s; }
 .stepper output.warm, .stepper output.cold { color: var(--text); }  /* la température choisie, en blanc (passe sobre) */
 .reasons { margin: 10px 0 0; padding-left: 18px; color: var(--text-2); font-size: 15px; letter-spacing: -.016em; }
 .reasons li + li { margin-top: 4px; }
@@ -430,7 +460,7 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
 .pin.ac { padding: 5px 7px 5px 6px; font-weight: 600; font-size: 12px; color: var(--text-2); }
 .pdot { width: 11px; height: 11px; border-radius: 50%; transform: translate(-50%, -50%); background: var(--text-3); box-shadow: 0 0 0 2px rgba(0, 0, 0, .8); }
 .pdot.ok { background: var(--charge); box-shadow: 0 0 0 2px rgba(0, 0, 0, .8); } .pdot.warn { background: #000; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .85), 0 0 0 2px rgba(0, 0, 0, .8); } .pdot.bad { background: var(--red); }
-.me { width: 20px; height: 20px; border-radius: 50%; background: var(--charge); border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(10, 132, 255, .18), 0 2px 6px rgba(0, 0, 0, .4); transform: translate(-50%, -50%); }
+.me { width: 20px; height: 20px; border-radius: 50%; background: var(--charge); border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(42, 120, 255, .2), 0 2px 6px rgba(0, 0, 0, .4); transform: translate(-50%, -50%); }
 .ring-label { transform: translate(-50%, -50%); font: 600 12px var(--font); color: var(--text); background: rgba(44, 44, 46, .8); padding: 5px 10px; border-radius: 999px; white-space: nowrap; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18); }
 .ring-label.rt { color: var(--frost); }
 
@@ -441,9 +471,9 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
   box-shadow: var(--glass-edge), 0 12px 36px rgba(0, 0, 0, .55); }
 .tabs .hilite { position: absolute; top: 5px; bottom: 5px; left: 5px; width: calc((100% - 10px) / 5); border-radius: 999px;
   background: rgba(255, 255, 255, .12); transition: transform .45s var(--ease); }
-.tabs a { flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--text); font-size: 10px; font-weight: 600; letter-spacing: .006em; transition: color .3s; }
+.tabs a { flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--text); font-size: 11px; font-weight: 600; letter-spacing: .006em; transition: color .3s; }
 .tabs a svg { width: 24px; height: 24px; }
-.tabs a.on { color: var(--charge); }
+.tabs a.on { color: var(--accent); }
 
 /* la notification qui sort du haut de l'écran */
 .toast { position: fixed; z-index: 1000; left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translate(-50%, -8px) scale(.7); opacity: 0;
@@ -455,22 +485,22 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
 /* ---------------------------------------------------------------- bilan */
 .month { display: flex; align-items: center; gap: 10px; flex: none; }
 .mname { text-transform: capitalize; }
-.month button { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--charge);
+.month button { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--accent);
   background: var(--glass); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); box-shadow: var(--glass-edge); }
 .month button[disabled] { color: var(--text-3); }
 .month button svg { width: 16px; height: 16px; }
 .hero-num { margin: 26px 2px 0; }
-.hero-num b { display: block; font: 600 58px/1 var(--font-display); letter-spacing: -.02em; }
+.hero-num b { display: block; font: 300 72px/1 var(--font-display); letter-spacing: -.035em; }
 .hero-num b small { font-size: 22px; color: var(--text-2); letter-spacing: 0; margin-left: 3px; }
 .hero-num span { color: var(--text-2); font-size: 15px; letter-spacing: -.016em; }
 .seg { height: 6px; border-radius: 3px; background: var(--plate-3); position: relative; margin-top: 9px; }
-.seg i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--charge); }  /* la batterie, toujours en bleu */
-.seg i.fast { background: var(--charge); }
+.seg i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: rgba(255, 255, 255, .35); }  /* charge lente */
+.seg i.fast { background: var(--energy); }                                                                     /* rapide : la lumière */
 .bars { display: grid; gap: 12px; background: var(--plate); border-radius: var(--r-lg); padding: 16px; }
 .bar { display: grid; grid-template-columns: 86px 1fr 52px; align-items: center; gap: 12px; font-size: 15px; letter-spacing: -.016em; }
 .bar span:first-child { color: var(--text-2); }
 .bar i { height: 6px; border-radius: 3px; background: var(--plate-3); position: relative; overflow: hidden; }
-.bar i b { position: absolute; inset: 0 auto 0 0; background: var(--charge); border-radius: 3px; }
+.bar i b { position: absolute; inset: 0 auto 0 0; background: var(--energy); border-radius: 3px; }
 .bar span:last-child { text-align: right; font-weight: 400; }
 
 /* ---------------------------------------------------------------- trajets */
@@ -502,7 +532,8 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
   background: rgba(36, 36, 38, .62); backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
   box-shadow: var(--glass-edge), 0 12px 32px rgba(0, 0, 0, .5); transition: transform .12s ease-out; }
 .acc:active { transform: translateX(-50%) scale(.98); }
-.acc-ico { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; flex: none; color: #fff; background: var(--charge); }
+.acc-ico { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; flex: none; color: #fff;
+  background: linear-gradient(135deg, var(--volt-ice), var(--volt) 52%, var(--volt-deep)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4); }
 .acc.on .acc-ico { animation: breathe 2.4s ease-in-out infinite alternate; }
 .acc.idle .acc-ico { background: var(--plate-3); color: var(--text); }
 .acc-ico svg { width: 18px; height: 18px; fill: currentColor; stroke: none; }
@@ -513,7 +544,7 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
 .acc-kw small { font-size: 13px; color: var(--text-2); margin-left: 2px; letter-spacing: 0; }
 .acc-bar { position: absolute; left: 24px; right: 24px; bottom: 0; height: 2px; }
 .acc-bar i { position: absolute; inset: 0; transform-origin: 0 50%; border-radius: 2px;
-  background: var(--charge); }
+  background: var(--energy); }
 .acc.idle .acc-bar i { background: rgba(255, 255, 255, .3); }
 body.has-acc main:not(.full) { padding-bottom: calc(var(--tab-h) + var(--tab-gap) + 106px + env(safe-area-inset-bottom)); }
 
@@ -532,7 +563,7 @@ body.has-acc main:not(.full) { padding-bottom: calc(var(--tab-h) + var(--tab-gap
 /* ---------------------------------------------------------------- onglet Plus (à la manière des Réglages d'iOS) */
 .tabs a[data-tab=plus] circle { fill: currentColor; stroke: none; }
 /* le pictogramme d'une ligne, comme dans les listes d'iOS : le symbole en bleu, sans cadre ni vignette */
-.tile { width: 28px; height: 28px; display: grid; place-items: center; flex: none; color: var(--charge); background: transparent; }
+.tile { width: 28px; height: 28px; display: grid; place-items: center; flex: none; color: var(--text); background: transparent; }
 .tile svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .row + .row:has(> .tile)::before { left: 58px; }
 /* le QR code d'appairage : noir sur blanc (les lecteurs n'aiment pas l'inverse), dans une plaque blanche arrondie ;
@@ -550,10 +581,10 @@ body.has-acc main:not(.full) { padding-bottom: calc(var(--tab-h) + var(--tab-gap
 .steps { list-style: none; counter-reset: pas; margin: 16px 0 0; padding: 0; text-align: left; }
 .steps li { counter-increment: pas; display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; font-size: 16px; line-height: 1.38; letter-spacing: -.02em; }
 .steps li + li { box-shadow: inset 0 .5px 0 var(--hair); }
-.steps li::before { content: counter(pas); flex: none; width: 22px; height: 22px; margin-top: 0; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; letter-spacing: 0; color: #fff; background: var(--charge); }
+.steps li::before { content: counter(pas); flex: none; width: 22px; height: 22px; margin-top: 0; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; letter-spacing: 0; color: #000; background: #fff; }
 .pair .btn.wide { margin-top: 14px; }
 .pair-alt { color: var(--text-2); font-size: 13px; line-height: 1.4; letter-spacing: -.006em; margin: 12px 0 0; text-align: left; }
-.link { color: var(--charge); font: inherit; font-weight: 400; background: none; border: 0; padding: 0 2px; cursor: pointer; }
+.link { color: var(--accent); text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .35); text-underline-offset: 3px; font: inherit; font-weight: 400; background: none; border: 0; padding: 0 2px; cursor: pointer; }
 /* l'instance d'essai : la voiture fictive le dit, discrètement, sous le lieu */
 .demo-note { color: var(--text-2); font-size: 13px; letter-spacing: -.006em; margin: 3px 0 0; }
 /* la liste des appareils : « Cet appareil » à côté du nom, le nouveau venu s'allume un instant */
@@ -561,9 +592,9 @@ body.has-acc main:not(.full) { padding-bottom: calc(var(--tab-h) + var(--tab-gap
 .t-line .t { min-width: 0; }
 .here { flex: none; font-size: 12px; font-weight: 600; letter-spacing: .005em; color: var(--text-2); padding: 2px 8px; border-radius: 999px; background: var(--plate-3); }
 .row.dev.just .tile { animation: lightOn .8s var(--ease); }
-.back { display: inline-flex; align-items: center; gap: 2px; color: var(--charge); font-size: 17px; letter-spacing: -.024em; margin: 0 0 4px -7px; padding: 6px 6px 6px 0; }
+.back { display: inline-flex; align-items: center; gap: 2px; color: var(--accent); font-size: 17px; letter-spacing: -.024em; margin: 0 0 4px -7px; padding: 6px 6px 6px 0; }
 .back svg { width: 22px; height: 22px; }
-.block header .hlink { color: var(--charge); font-size: 15px; font-weight: 400; letter-spacing: -.016em; padding: 4px 0 4px 10px; }
+.block header .hlink { color: var(--accent); font-size: 15px; font-weight: 400; letter-spacing: -.016em; padding: 4px 0 4px 10px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }

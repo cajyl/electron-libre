@@ -80,11 +80,11 @@ private struct Hero: View {
                 DisplayNumber(value: Fmt.num(g.car.soc), unit: "%")
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(Fmt.num(g.car.range_km)) km").font(.title3.weight(.semibold)).monospacedDigit()
+                    Text("\(Fmt.num(g.car.range_km)) km").font(.title3.weight(.regular)).monospacedDigit()
                     Text("d'autonomie").font(.footnote).foregroundStyle(Look.text2)
                 }
             }
-            LightLine(soc: g.car.soc, height: 6)
+            LightLine(soc: g.car.soc, height: 7, charging: g.car.charging == true)
                 .overlay(alignment: .leading) { LimitMark(limit: g.limit_pct) }
                 .padding(.top, 2)
         }
@@ -224,7 +224,12 @@ private struct BriefLine: View {
     let brief: Glance.Brief
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(brief.title.unbreakable).font(.title3.weight(.semibold)).foregroundStyle(Look.tone(brief.tone))
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                // en charge : un éclair de lumière devant la phrase, qui reste blanche (16/12/2026)
+                if brief.tone == "charge" { Image(systemName: "bolt.fill").foregroundStyle(Look.energyGlyph) }
+                Text(brief.title.unbreakable).foregroundStyle(Look.tone(brief.tone))
+            }
+            .font(.title3.weight(.medium))
             if let d = brief.detail { Text(d.unbreakable).font(.subheadline).foregroundStyle(Look.text2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -413,7 +418,7 @@ struct ClimateSheet: View {
                 ForEach(Array(plan.planned.enumerated()), id: \.element.key) { k, p in
                     if k > 0 { Divider().overlay(Look.hairline).padding(.leading, 16) }
                     HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "fan").foregroundStyle(Look.charge).glow().padding(.top, 2)
+                        Image(systemName: "fan").foregroundStyle(Look.energyGlyph).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(p.title).font(.body.weight(.semibold)).lineLimit(2)
                             Text("Départ \(Fmt.short(p.depart).lowercased()) : clim à \(Fmt.hm(p.start))"
@@ -525,12 +530,13 @@ private struct RoundLabel: View {
         VStack(spacing: 8) {
             ZStack {
                 if busy { ProgressView() } else {
-                    Image(systemName: systemImage).font(.title2).foregroundStyle(.white)
+                    Image(systemName: systemImage).font(.title2.weight(.light)).foregroundStyle(.white)
                 }
             }
             .frame(width: 64, height: 64)
-            // le verre d'iOS 26 ; teinté du bleu du système quand la commande est active (clim en marche)
-            .glassEffect(active ? .regular.tint(Look.accent).interactive() : .regular.interactive(), in: .circle)
+            // le verre d'iOS 26 ; traversé par la lumière de l'énergie quand la commande est active (clim en marche)
+            .glassEffect(active ? .regular.tint(Look.charge.opacity(0.7)).interactive() : .regular.interactive(),
+                         in: .circle)
             Text(title).font(.footnote).foregroundStyle(Look.text2).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
@@ -583,7 +589,7 @@ private struct InfoRows: View {
         var parts: [String] = []
         if let t = c.target_pct { parts.append("\(t) %" + (c.eta_target.map { " vers \(Fmt.hm($0))" } ?? "")) }
         if let u = c.unplug_by { parts.append("débrancher avant \(Fmt.hm(u))") }
-        return ShortcutRow(icon: c.dc == true ? "bolt.fill" : "powerplug.fill", tint: Look.charge,
+        return ShortcutRow(icon: c.dc == true ? "bolt.fill" : "powerplug.fill", tint: AnyShapeStyle(Look.energyGlyph),
                            label: c.station ?? "Charge", title: "", sub: parts.joined(separator: ", ").capitalizedFirstLetter,
                            value: g.car.power_kw.map { "\(Fmt.num($0, $0 < 10 ? 1 : 0)) kW" }, unit: nil, action: openCharge)
     }
@@ -596,7 +602,8 @@ private struct InfoRows: View {
         if let t = g.car.outside_temp ?? g.weather?.temp {
             parts.append("\(Fmt.num(t)) °C dehors" + (g.weather?.label.map { ", \($0)" } ?? ""))
         }
-        return ShortcutRow(icon: g.car.climateOn ? "fan.fill" : "fan", tint: g.car.climateOn ? Look.accent : .primary,
+        return ShortcutRow(icon: g.car.climateOn ? "fan.fill" : "fan",
+                           tint: g.car.climateOn ? AnyShapeStyle(Look.energyGlyph) : AnyShapeStyle(.primary),
                            label: "Climatisation", title: "", sub: parts.joined(separator: ", ").capitalizedFirstLetter,
                            value: nil, unit: nil) { climate = true }
     }
@@ -679,7 +686,7 @@ private struct InfoRows: View {
 /// tourne), le titre, la précision en gris, à droite une valeur ou une étiquette, le chevron quand on peut l'ouvrir.
 private struct ShortcutRow: View {
     let icon: String
-    var tint: Color = .primary
+    var tint: AnyShapeStyle = AnyShapeStyle(.primary)
     let label: String
     let title: String
     let sub: String
@@ -699,7 +706,7 @@ private struct ShortcutRow: View {
 
     private func content(chevron: Bool) -> some View {
         HStack(alignment: .center, spacing: 16) {
-            Image(systemName: icon).font(.title3).foregroundStyle(tint)
+            Image(systemName: icon).font(.title3.weight(.light)).foregroundStyle(tint)
                 .frame(width: 28)
                 .overlay(alignment: .topTrailing) {
                     if lit { Circle().fill(Look.charge).frame(width: 7, height: 7).offset(x: 3, y: -2) }

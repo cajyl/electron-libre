@@ -71,10 +71,8 @@ private struct LockScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            RadialGradient(colors: [Look.charge.opacity(0.18), .clear], center: .center, startRadius: 0, endRadius: 260)
-                .ignoresSafeArea()
             VStack(spacing: 18) {
-                Image(systemName: "bolt.car").font(.system(size: 48, weight: .thin)).foregroundStyle(Look.charge).glow()
+                Image(systemName: "bolt.car").font(.system(size: 48, weight: .thin)).foregroundStyle(Look.energyGlyph)
                 Text("Électron libre").font(.title2.weight(.semibold))
                 Button("Déverrouiller", action: unlock).buttonStyle(GlowButton()).frame(maxWidth: 240)
             }
