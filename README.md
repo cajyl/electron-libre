@@ -86,6 +86,10 @@ docker compose up -d --build
 tailscale serve --bg 8080                 # https://<your-machine>.<your-tailnet>.ts.net, for your devices only
 ```
 
+Rather not build it? An image for amd64 and arm64 (Raspberry Pi, most NAS) is published with each release: in
+`docker-compose.yml`, replace `build: .` with `image: ghcr.io/cajyl/electron-libre:latest`, then run
+`docker compose up -d` without `--build` (later, `docker compose pull && docker compose up -d` to update).
+
 <img src="docs/public/accueil.png" width="240" align="right" alt="First launch of the iPhone app: scan the server's QR code, or try it with sample data">
 
 Then, in this order:
