@@ -11,7 +11,9 @@ dans la voiture (expérimentale) comprises.
 
 ![L'appli iPhone : la voiture en charge, les bornes autour avec le vrai prix, les trajets à venir avec la batterie prévue, le bilan du mois](docs/public/apercu.png)
 
-> Renault d'abord (construit et essayé sur un Scénic E-Tech 87 kWh). Une autre marque t'intéresse ? Voir la
+> **Version bêta.** Elle tourne tous les jours sur une seule voiture, un Scénic E-Tech 87 kWh, et nulle part
+> ailleurs pour l'instant : attends-toi à des aspérités, et [dis-nous](https://github.com/cajyl/electron-libre/issues)
+> ce qui casse chez toi. Renault et Dacia d'abord. Une autre marque t'intéresse ? Voir la
 > [feuille de route](#feuille-de-route) : on la construit ensemble.
 
 ## Comment c'est né

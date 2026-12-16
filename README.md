@@ -11,8 +11,9 @@ charging sessions, climate before you leave, monthly report. Web app, iPhone, Ap
 
 ![The iPhone app: the car while charging, chargers around it with the real price, trips ahead with the battery forecast, the monthly report](docs/public/apercu.png)
 
-> Renault first (built and tested on a Scénic E-Tech 87 kWh). Interested in another brand? See the
-> [roadmap](#roadmap): let's build it together.
+> **Beta.** It runs every day on one car, a Scénic E-Tech 87 kWh, and nowhere else yet: expect rough edges, and
+> [tell us](https://github.com/cajyl/electron-libre/issues) what breaks on yours. Renault and Dacia first. Interested in
+> another brand? See the [roadmap](#roadmap): let's build it together.
 
 ## How it started
 

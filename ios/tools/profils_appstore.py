@@ -64,7 +64,8 @@ def call(method: str, path: str, body: dict | None = None, **query) -> dict:
                                  headers={"Authorization": "Bearer " + token(), "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
+            raw = r.read()
+            return json.loads(raw) if raw else {}  # 204 sans corps sur certaines écritures
     except urllib.error.HTTPError as e:
         detail = json.load(e).get("errors", [{}])[0]
         sys.exit(f"Refus d'Apple ({e.code}) sur {path} : {detail.get('title')} {detail.get('detail', '')}")
