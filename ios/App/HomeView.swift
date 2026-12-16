@@ -17,6 +17,8 @@ struct HomeView: View {
                         Welcome { store.showSettings = true }
                     } else if let g {
                         Hero(g: g)
+                        // la voiture n'est plus relevée : on dit pourquoi et quoi faire (16/12/2026)
+                        if let h = g.health, h.needsAttention, let t = h.text { HealthBanner(text: t) }
                         // le mot du jour (en charge : l'objectif et l'heure) ; en roulant, la ligne utile du trajet
                         BriefLine(brief: g.drive.map { Glance.Brief(title: $0.line, detail: $0.sub, tone: $0.tone) } ?? g.brief)
                         Controls(limit: g.limit_pct, car: g.car)
@@ -751,6 +753,18 @@ private struct Welcome: View {
         }
         .padding(.top, 12)
         .sheet(isPresented: $scan) { PairingScanner().environment(store) }
+    }
+}
+
+private struct HealthBanner: View {
+    let text: String
+    var body: some View {
+        Plate {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.white)
+                Text(text).font(.subheadline).textSelection(.enabled)   // la commande se copie
+            }
+        }
     }
 }
 

@@ -15,6 +15,8 @@ import httpx
 
 from .chargers import haversine_km
 
+from . import security
+
 log = logging.getLogger(__name__)
 
 DEFAULT_GEOCODERS = [
@@ -55,7 +57,7 @@ def route(origin: tuple[float, float], dest: tuple[float, float], osrm_url: str,
         coords = [(c[1], c[0]) for c in r["geometry"]["coordinates"]]
         return Route(r["distance"] / 1000, r["duration"] / 60, coords, hw / tot if tot else 0.0)
     except Exception as e:  # noqa: BLE001
-        log.warning("OSRM indisponible (%s), estimation à vol d'oiseau", e)
+        log.warning("OSRM indisponible (%s), estimation à vol d'oiseau", security.safe(e))
         d = haversine_km(*origin, *dest) * 1.3
         n = max(2, int(d / 2))
         coords = [(origin[0] + (dest[0] - origin[0]) * i / n, origin[1] + (dest[1] - origin[1]) * i / n)
@@ -106,7 +108,7 @@ def temperature(lat: float, lon: float, when: datetime, base_url: str = "https:/
         temps = data["hourly"]["temperature_2m"]
         return float(temps[min(23, when.hour)])
     except Exception as e:  # noqa: BLE001
-        log.warning("météo indisponible : %s", e)
+        log.warning("météo indisponible : %s", security.safe(e))
         return None
 
 
@@ -135,7 +137,7 @@ def weather_now(lat: float, lon: float, base_url: str = "https://api.open-meteo.
             "timezone": "Europe/Paris",
         }).raise_for_status().json()
     except Exception as e:  # noqa: BLE001
-        log.warning("météo indisponible : %s", e)
+        log.warning("météo indisponible : %s", security.safe(e))
         return None
     cur = d.get("current") or {}
     code = int(cur.get("weather_code") or 0)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time as _time
 import logging
@@ -18,14 +19,26 @@ from .chargers import ChargeRequest, haversine_km, near, price_window
 from .config import Config
 from .energy import quand
 from .planner import Place, plan_trip
-from .vehicle import (ManualProvider, RenaultProvider, VehicleAuthError, VehicleState, detect_stall, history,
-                      latest_state, observed_consumption, store_state)
+from .vehicle import (ManualProvider, RenaultProvider, VehicleAuthError, VehicleNotLinked, VehicleState, commande,
+                      detect_stall, history, latest_state, observed_consumption, store_state)
 
 log = logging.getLogger(__name__)
 
 # énergie au compteur de la borne pour 1 kWh de l'historique Renault (deux factures, 7/12/2026)
 GRID_PER_RENAULT_KWH_DC = 35.233 / 36.65
 GRID_PER_RENAULT_KWH_AC = 60.4 / 55.1
+
+RELINK = commande("renault-login")
+STATIC_RETRY_MIN = 10   # base des bornes vide (premier import raté) : nouvel essai toutes les 10 min, pas à 4 h
+
+
+def _duree(minutes: float) -> str:
+    """« 45 min », « 3 h », « 2 jours » : une durée lisible d'un coup d'œil."""
+    m = max(0, round(minutes))
+    if m < 60:
+        return f"{m} min"
+    h = m / 60
+    return f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} jours"
 
 
 class Service:
@@ -44,6 +57,7 @@ class Service:
         self.cooldown = security.Cooldown(20)  # commandes de la voiture : une même commande au plus toutes les 20 s
         self.calibration = None
         self._home: tuple[str, Place | None] | None = None
+        self._home_miss: tuple[str, float] | None = None   # adresse introuvable : pas de nouvel essai avant 5 min
         notify.set_policy(self.notif_allowed)  # tes réglages : familles de notifications coupées ou non
         try:
             self.apply_calibration()
@@ -140,13 +154,15 @@ class Service:
         prov = self.provider()
         try:
             st = await prov.fetch()
+        except VehicleNotLinked:
+            raise   # compte pas encore relié : pas une panne, health() le dit, rien à compter ni à notifier
         except Exception as e:
             from . import drive
             if drive.is_quota_error(e):
                 drive.quota_hit(self)   # Renault freine : une heure au rythme lent, sans alerte
             self._vehicle_failure(e)
             raise
-        db.set_meta(self.con, "vehicle:failures", "0")
+        self._vehicle_ok()
         if self.cfg.auto_profile and self.profile.chosen.get("model_code") is None:
             self.profile = self.resolve_profile()   # connexion faite depuis : le modèle est connu
         if st and st.lat is None and self.cfg["vehicle"]["provider"] != "manual":
@@ -178,21 +194,92 @@ class Service:
         except Exception:  # noqa: BLE001  (un envoi raté ne doit jamais bloquer les relevés)
             log.exception("notifications d'Apple")
 
+    def _vehicle_ok(self) -> None:
+        """Relevé réussi : la série d'échecs et l'erreur retenue pour les applis s'effacent."""
+        db.set_meta(self.con, "vehicle:failures", "0")
+        db.set_meta(self.con, "vehicle:last_error", "")
+        db.set_meta(self.con, "vehicle:failing_since", "")
+        db.set_meta(self.con, "vehicle:last_ok", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
     def _vehicle_failure(self, e: Exception) -> None:
-        """Prévient (une fois par jour) quand la voiture ne répond plus : sans relevé, tout le reste est aveugle."""
+        """Prévient (une fois par jour) quand la voiture ne répond plus : sans relevé, tout le reste est aveugle.
+        Retient aussi la nature de la panne (`vehicle:last_error`) : les applis la disent par `health()`."""
+        from . import drive
         n = int(db.get_meta(self.con, "vehicle:failures", "0") or 0) + 1
         db.set_meta(self.con, "vehicle:failures", str(n))
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if n == 1 or not db.get_meta(self.con, "vehicle:failing_since"):
+            db.set_meta(self.con, "vehicle:failing_since", now)
+        kind = ("auth" if isinstance(e, VehicleAuthError) else "quota" if drive.is_quota_error(e)
+                else "down" if n >= 3 else None)
+        if kind:
+            db.set_meta(self.con, "vehicle:last_error", json.dumps({"kind": kind, "ts": now, "n": n}))
         day = datetime.now(self.tz).date().isoformat()
         cfg = self.cfg["notify"]
         if isinstance(e, VehicleAuthError):
             if notify.once(self.con, f"vehicle-auth:{day}"):
-                notify.send(cfg, "Reconnecte chargeplan à My Renault",
-                            "Le jeton a expiré : plus de relevé de batterie ni de suivi de charge. "
-                            "Lance `chargeplan renault-login` (code reçu par e-mail).", 4, ["key"], kind="systeme")
+                notify.send(cfg, "Reconnecte Électron libre à My Renault",
+                            "Renault demande de te reconnecter (environ tous les 30 jours) : plus de relevé de "
+                            f"batterie ni de suivi de charge d'ici là. Sur le serveur : {RELINK}, code reçu par "
+                            "e-mail.", 4, ["key"], kind="systeme")
         elif n >= 3 and notify.once(self.con, f"vehicle-down:{day}"):
             notify.send(cfg, "La voiture ne répond plus",
-                        f"{n} relevés ratés d'affilée ({str(e)[:120]}). Les alertes de batterie sont en pause "
-                        "tant que ça dure.", 3, ["warning"], kind="systeme")
+                        f"{n} relevés ratés d'affilée ({security.safe(e)[:120]}). Les alertes de batterie sont en "
+                        "pause tant que ça dure.", 3, ["warning"], kind="systeme")
+
+    def last_ok_minutes(self, now: datetime | None = None) -> int | None:
+        """Minutes depuis le dernier relevé réussi (l'heure du relevé, pas celle des données de la voiture)."""
+        now = now or datetime.now(timezone.utc)
+        ref = db.get_meta(self.con, "vehicle:last_ok")
+        if not ref:   # base d'avant le 16/12/2026 : le dernier relevé du fournisseur (pas une saisie d'une appli)
+            r = self.con.execute("SELECT ts FROM vehicle_state WHERE source IS NULL ORDER BY ts DESC LIMIT 1").fetchone()
+            ref = r["ts"] if r else None
+        if not ref:
+            return None
+        try:
+            t = datetime.fromisoformat(ref.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        return max(0, round((now - t).total_seconds() / 60))
+
+    def health(self, now: datetime | None = None) -> dict:
+        """Les relevés de la voiture marchent-ils, et sinon, que faire (revue d'usage du 16/12/2026 : compte pas
+        relié, jeton expiré et Renault en panne ressemblaient tous à une voiture garée depuis trois jours).
+
+        `vehicle` : « ok », « login » (compte Renault pas relié), « auth » (Renault redemande la connexion),
+        « quota » (Renault freine les demandes), « down » (trois relevés ratés d'affilée ou plus) ; `text` : la
+        phrase à montrer, None si tout va bien ; `checked_min` : minutes depuis le dernier relevé réussi.
+        La voiture de démonstration et la saisie à la main sont toujours « ok »."""
+        now = now or datetime.now(timezone.utc)
+        out = {"vehicle": "ok", "text": None, "checked_min": self.last_ok_minutes(now)}
+        prov = self.provider()
+        if not isinstance(prov, RenaultProvider):
+            return out
+        if not prov.cred_path.exists():
+            return out | {"vehicle": "login", "text": f"Compte Renault pas encore relié. Sur le serveur : {RELINK}."}
+        try:
+            err = json.loads(db.get_meta(self.con, "vehicle:last_error") or "{}")
+        except ValueError:
+            err = {}
+        kind = err.get("kind") if isinstance(err, dict) else None
+        if kind == "auth":
+            return out | {"vehicle": "auth", "text": "Renault demande de te reconnecter (environ tous les 30 jours). "
+                                                     f"Sur le serveur : {RELINK}."}
+        if kind == "quota":
+            return out | {"vehicle": "quota", "text": "Renault limite les demandes : relevés ralentis pendant une heure."}
+        if kind == "down":
+            from . import drive
+            since = db.get_meta(self.con, "vehicle:failing_since") or err.get("ts")
+            try:
+                t = datetime.fromisoformat(since)
+                t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+                ago = f" depuis {_duree((now - t).total_seconds() / 60)}"
+            except (TypeError, ValueError):
+                ago = ""
+            return out | {"vehicle": "down", "text": f"Renault ne répond plus{ago}. Rien à faire : nouvel essai "
+                                                     f"toutes les {drive.poll_minutes(self, now):.0f} min."}
+        return out
 
     def endpoint_status(self, endpoint: str) -> str:
         """« ok », « refusé » ou « non documenté » pour ta voiture (table de renault-api, sans réseau)."""
@@ -339,7 +426,18 @@ class Service:
             "vehicle": self.vehicle_info(),
             "favorites": favorites.ranks(self.con),
             "calendar_id": self.cfg["agenda"].get("calendar_id"),
+            # ce qui manque au réglage, pour que les applis le disent (revue d'usage du 16/12/2026)
+            "health": self.health(),
+            "notify": {"configured": bool(self.cfg["notify"].get("topic")),
+                       "buttons": bool(self.cfg["api"].get("public_url"))},
+            "stations": self.station_count(),
+            "home_set": self.home_place() is not None,
+            "calendar_connected": bool(self.cfg["agenda"].get("ical_url")),
         }
+
+    def station_count(self) -> int:
+        """Nombre de stations dans la base des bornes (0 : premier téléchargement pas encore fait ou raté)."""
+        return self.con.execute("SELECT COUNT(*) FROM station").fetchone()[0]
 
     async def refresh_vehicle_details(self) -> dict:
         """Plaque, numéro de série et photos officielles de la voiture, gardés en local seulement (data/, jamais
@@ -357,7 +455,7 @@ class Service:
                 try:
                     r = (await client.get(url)).raise_for_status()
                 except Exception as e:  # noqa: BLE001
-                    log.warning("photo %s indisponible : %s", view, e)
+                    log.warning("photo %s indisponible : %s", view, security.safe(e))
                     continue
                 if r.headers.get("content-type", "").startswith("image/png") and len(r.content) < 10 << 20:
                     (folder / f"{view}.png").write_bytes(r.content)
@@ -411,7 +509,7 @@ class Service:
                     stored.update({"end": end, "end_source": "calendrier"})
                     db.set_meta(self.con, "parking:resident", json.dumps(stored))
             except Exception as e:  # noqa: BLE001
-                log.debug("notes du calendrier : %s", e)
+                log.debug("notes du calendrier : %s", security.safe(e))
         info.update({"end": end, "source": source, "settings": self.parking_settings()})
         if end:
             e = datetime.fromisoformat(end)
@@ -445,12 +543,11 @@ class Service:
             return "déjà passé aujourd'hui"
         late = (now - e).total_seconds() / 86400
         if late > 0:
-            body = (f"Ton abonnement résident est terminé depuis {quand(e)}. Renouvelle-le dans EasyPark, puis note "
-                    f"la nouvelle date dans l'appli (sinon je te le redemande demain).")
+            body = (f"Ton abonnement résident est terminé depuis {quand(e)}. Renouvelle-le, puis note la nouvelle "
+                    f"date dans l'appli (sinon je te le redemande demain).")
             title = "Stationnement : abonnement terminé"
         else:
-            body = (f"Ton abonnement résident se termine {quand(e)}. Renouvelle-le dans EasyPark, puis note la "
-                    f"nouvelle date dans l'appli.")
+            body = f"Ton abonnement résident se termine {quand(e)}. Renouvelle-le, puis note la nouvelle date dans l'appli."
             title = "Abonnement résident à renouveler"
         notify.schedule(self.con, f"{key}:{today:%Y%m%d}", due, title, body, 4, ["parking"],
                         [notify.action_view("Noter le renouvellement", self.cfg["api"], "/#/plus/stationnement")],
@@ -633,7 +730,10 @@ class Service:
                     where = ov.get("where") or t.location
                     base = {"source": "agenda", "uid": t.base_uid, "title": t.title, "where": where,
                             "guess": t.location, "needs_place": bool(a.get("dedicated")) and not t.has_location
-                            and not ov.get("where"), "round_trip": False}
+                            and not ov.get("where"), "round_trip": False,
+                            # invitation reçue dans un agenda de tous les jours : affichée, jamais de clim lancée
+                            # pour elle (revue de sécurité du 16/12/2026 : un inconnu peut en envoyer)
+                            "invited": t.invited and not a.get("dedicated")}
                     if t.stay:
                         last = (t.end - timedelta(days=1)).replace(hour=15) if t.all_day else t.end
                         stay = {"start": t.start.isoformat(), "end": last.isoformat(),
@@ -699,7 +799,8 @@ class Service:
                     t["soc_needed"] = p.soc_target
                     t["depart"] = p.depart
                 except Exception as e:  # noqa: BLE001
-                    log.warning("trajet '%s' ignoré : %s", t["title"], e)
+                    # ni le titre de l'événement ni les adresses appelées dans le journal (revue de sécurité)
+                    log.warning("un trajet (%s) ignoré : %s", t["source"], security.safe(e))
         return sorted(out, key=lambda t: t["depart"])
 
     def agenda_override(self, uid: str) -> dict:
@@ -787,16 +888,26 @@ class Service:
         return None
 
     def home_place(self) -> Place | None:
+        """La maison : lat et lon, sinon l'adresse géocodée. Sans rien de réglé : aucune (tout le reste s'en passe),
+        sauf avec la voiture de démonstration, qui a la sienne à Grenoble (sinon elle s'affichait « à 483 km » d'une
+        adresse d'exemple, revue d'usage du 16/12/2026)."""
         h = self.cfg["home"]
         if h.get("lat") and h.get("lon"):
             return Place(h["lat"], h["lon"], h.get("address") or "maison")
         if not h.get("address"):
+            if self.cfg["vehicle"]["provider"] == "demo":
+                from . import demo
+                return Place(demo.HOME[0], demo.HOME[1], demo.HOME_LABEL)
             return None
         # géocodée une fois par processus (appelée à chaque relevé, plan, préchauffage...)
         if self._home is None or self._home[0] != h["address"]:
+            miss = getattr(self, "_home_miss", None)
+            if miss and miss[0] == h["address"] and _time.monotonic() - miss[1] < 300:
+                return None   # introuvable il y a moins de 5 min : pas un géocodage à chaque appel
             g = self.geocode_fn(h["address"])
             place = Place(g[0], g[1], g[2]) if g else None
             if place is None:
+                self._home_miss = (h["address"], _time.monotonic())
                 return None  # on retentera : panne réseau passagère
             self._home = (h["address"], place)
         return self._home[1]
@@ -919,13 +1030,31 @@ class Service:
 
     # ---- bornes -------------------------------------------------------------
     def refresh_chargers(self, kinds=("statique", "dynamique", "tarifs")):
+        """Téléchargement et import d'un bloc (ligne de commande, tests). Le serveur passe par la version async."""
         i = self.cfg["irve"]
         rep = irve.refresh(self.con, self.cfg.data_dir, kinds, i.get("urls") or {}, i.get("datasets"))
+        return self._after_chargers(rep)
+
+    async def refresh_chargers_async(self, kinds=("statique", "dynamique", "tarifs")):
+        """Le téléchargement (130 Mo pour la base complète) dans un fil à part, l'import dans la boucle : le serveur
+        répond pendant ce temps (revue d'usage du 16/12/2026 : 30 s sans réponse au démarrage et chaque nuit). La
+        base garde une seule connexion, utilisée seulement depuis la boucle."""
+        i = self.cfg["irve"]
+        fetched = await asyncio.to_thread(irve.fetch, self.cfg.data_dir, kinds, i.get("urls") or {},
+                                          i.get("datasets"))
+        return self._after_chargers(irve.load(self.con, fetched))
+
+    def _after_chargers(self, rep: dict) -> dict:
         bad = rep.get("statique")
         if isinstance(bad, str) and notify.once(self.con, f"irve-static:{datetime.now(self.tz):%Y-%m-%d}"):
-            notify.send(self.cfg["notify"], "Base des bornes non mise à jour",
-                        f"Import de la nuit : {bad[:200]}. Les bornes d'hier restent en place.", 2, ["warning"],
-                        kind="systeme")
+            if self.station_count() == 0:
+                title = "Base des bornes pas encore téléchargée"
+                body = (f"La base des bornes n'a pas pu être téléchargée : nouvel essai dans {STATIC_RETRY_MIN} min. "
+                        f"({bad[:200]})")
+            else:
+                title = "Base des bornes non mise à jour"
+                body = f"Import de la nuit : {bad[:200]}. Les bornes d'hier restent en place."
+            notify.send(self.cfg["notify"], title, body, 2, ["warning"], kind="systeme")
         return rep
 
     def checkin(self, id_station: str, status: str, observed_kw=None, price_seen=None, note=None,

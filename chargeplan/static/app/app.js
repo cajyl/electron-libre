@@ -12,9 +12,13 @@ const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------------------------------------------------------------- outils
 const qs = new URLSearchParams(location.search);
-let TOKEN = qs.get('token');
-try { if (TOKEN) localStorage.setItem('cp_token', TOKEN); else TOKEN = localStorage.getItem('cp_token'); } catch (e) { /* navigation privée */ }
-if (qs.get('token')) history.replaceState(null, '', location.pathname + location.hash);  // la clé ne reste pas dans l'adresse
+// La clé déjà rangée passe d'abord : un lien `?token=` ne la remplace jamais (revue de sécurité du 16/12/2026 : un simple
+// lien suffisait à effacer la clé du navigateur principal). Il ne sert que sur un navigateur qui n'en a pas encore.
+let TOKEN = null;
+try { TOKEN = localStorage.getItem('cp_token'); } catch (e) { /* navigation privée */ }
+const urlToken = qs.get('token');
+if (urlToken && !TOKEN) { TOKEN = urlToken; try { localStorage.setItem('cp_token', urlToken); } catch (e) { /* navigation privée */ } }
+if (urlToken) history.replaceState(null, '', location.pathname + location.hash);  // la clé ne reste pas dans l'adresse
 const H = TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {};
 
 // Pas encore de clé sur ce navigateur. Un serveur neuf propose d'en devenir le propriétaire (accueil, 9/12/2026) :
@@ -28,11 +32,26 @@ function deviceName() {
   return o ? `${b} sur ${o}` : b;
 }
 const keep = k => { try { localStorage.setItem('cp_token', k); } catch (e) { /* navigation privée */ } };
+// Les commandes à taper sur le serveur, telles qu'un utilisateur de Docker les tape (revue d'usage du 16/12/2026)
+const DC = 'docker compose exec chargeplan chargeplan';
+const cmd = s => `<code>${esc(s)}</code>`;
+// Pourquoi l'accueil n'est pas proposé : du HTML écrit ici, rien n'y vient du serveur qu'un nombre
 const WHY = {
-  owner: 'Ce serveur a déjà un propriétaire. Pour relier ce navigateur, ouvre l\'appli sur un appareil déjà relié : Plus, Appareils, « Relier un navigateur ».',
+  owner: m => `Ce serveur a déjà un navigateur principal. Pour relier celui-ci, ouvre l'appli sur le navigateur
+    principal : Plus, Appareils, « Relier un navigateur ».<br><br>Tu as perdu le navigateur principal ? Sur le serveur :
+    ${cmd(DC + ' welcome --reopen')}, puis ${cmd('docker compose restart')}, et recharge cette page dans les ${m} minutes.`,
   late: m => `L'accueil n'est proposé que ${m} minutes après le démarrage du serveur. Redémarre-le, puis recharge cette page.`,
-  network: 'L\'accueil n\'est proposé que depuis ton réseau, à la maison ou par Tailscale, jamais depuis Internet.',
+  network: () => `L'accueil n'est proposé que depuis ton réseau, à la maison ou par Tailscale, jamais depuis Internet.
+    Derrière ton propre nom de domaine : écris-le dans ${cmd('api.public_url')}, ou utilise la clé principale.`,
 };
+// le code d'un lien « Relier un navigateur » (…/#/relier?c=<code>), ou le code seul
+const pairCode = t => (String(t).match(/[?&#]c=([\w-]{10,100})/) || String(t).trim().match(/^([\w-]{10,100})$/) || [])[1] || null;
+async function claimCode(code) {
+  const r = await fetch('/api/v1/pairing/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, name: deviceName() }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => null) : null;
+  return r && r.ok && j && j.key ? j.key : null;
+}
 async function askKey() {
   if (keyAsked) return;
   keyAsked = true;
@@ -43,36 +62,59 @@ async function askKey() {
       <div class="brief"><h2>Fais-en le tien</h2><p>Ce navigateur devient la télécommande principale du serveur. C'est
       depuis lui que tu relieras ton iPhone, par un QR code. Aucune clé à recopier.</p>
       <button class="btn go wide" id="mine" style="margin-top:16px">C'est mon serveur</button>
-      <p class="note" style="margin-top:12px">Proposé une seule fois, pendant ${w.minutes} minutes après le démarrage, depuis ton réseau.</p></div>`;
+      <p class="note" style="margin-top:12px">Proposé une seule fois, pendant ${Number(w.minutes)} minutes après le démarrage, depuis ton réseau.</p></div>`;
     document.getElementById('mine').onclick = async e => {
       e.target.disabled = true;
-      const r = await fetch('/api/v1/welcome', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: deviceName() }) });
-      const j = await r.json().catch(() => null);
-      if (r.ok && j && j.key) { keep(j.key); location.hash = '#/plus/appareils'; location.reload(); return; }
+      // l'adresse par laquelle ce navigateur voit le serveur : le serveur en tire celle du QR code de l'iPhone
+      const r = await fetch('/api/v1/welcome', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: deviceName(), origin: location.origin }) }).catch(() => null);
+      const j = r ? await r.json().catch(() => null) : null;
+      if (r && r.ok && j && j.key) { keep(j.key); location.hash = '#/plus/appareils'; location.reload(); return; }
       keyAsked = false; TOKEN = null; askKey();
     };
     return;
   }
-  const why = !w ? '' : w.reason === 'late' ? WHY.late(w.minutes) : (WHY[w.reason] || '');
+  const why = w && WHY[w.reason] ? WHY[w.reason](Number(w.minutes) || 15) : '';
+  // L'appli posée sur l'écran d'accueil d'un iPhone n'a pas de barre d'adresse pour ouvrir le lien « Relier un
+  // navigateur » : on le colle ici (revue d'usage du 16/12/2026, C12). La clé principale reste le secours.
   v.innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">${TOKEN ? 'Cette clé est refusée par le serveur.' : 'Ce navigateur n\'est pas encore relié.'}</p></div></div>
-    <div class="brief"><h2>Relier ce navigateur</h2><p>${esc(why)}</p>
+    <div class="brief"><h2>Relier ce navigateur</h2>${why ? `<p>${why}</p>` : ''}
+    <label class="label" for="linkIn">Colle ici le lien reçu (« Relier un navigateur »)</label>
+    <div class="inline"><input class="field" id="linkIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/#/relier?c=…" enterkeyhint="go">
+    <button class="btn" id="linkOk">Relier</button></div>
+    <p class="note" id="linkErr" role="status" hidden></p>
     <details style="margin-top:14px"><summary class="note">J'ai la clé principale du serveur</summary>
-    <p class="note">Elle s'affiche sur le serveur avec <code>chargeplan key</code>. Elle reste sur cet appareil.</p>
+    <p class="note">Elle s'affiche sur le serveur avec ${cmd(DC + ' key')}. Elle reste sur cet appareil.</p>
     <input class="field" id="keyIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Clé principale" style="margin-top:10px">
     <button class="btn go wide" id="keyOk" style="margin-top:12px">Enregistrer</button></details></div>`;
+  const link = async () => {
+    const err = document.getElementById('linkErr'), btn = document.getElementById('linkOk');
+    const code = pairCode(document.getElementById('linkIn').value);
+    err.hidden = false;
+    if (!code) { err.textContent = 'Ce n\'est pas un lien « Relier un navigateur » : copie-le en entier.'; return; }
+    btn.disabled = true; err.textContent = 'Un instant…';
+    const key = await claimCode(code);
+    if (key) { keep(key); location.reload(); return; }
+    btn.disabled = false;
+    err.textContent = 'Lien refusé : il est périmé (10 minutes) ou a déjà servi. Demandes-en un nouveau au navigateur principal.';
+  };
+  document.getElementById('linkOk').onclick = link;
+  document.getElementById('linkIn').onkeydown = e => { if (e.key === 'Enter') link(); };
   const save = () => {
     const k = document.getElementById('keyIn').value.trim();
     if (!k) return;
-    keep(k);
-    location.replace(location.pathname + '?token=' + encodeURIComponent(k) + location.hash);
+    keep(k);            // remplace une clé refusée : c'est un geste de l'utilisateur
+    location.reload();  // la clé ne passe plus par l'adresse (elle finirait dans les journaux d'un relais placé devant)
   };
   document.getElementById('keyOk').onclick = save;
   document.getElementById('keyIn').onkeydown = e => { if (e.key === 'Enter') save(); };
 }
 
 async function api(path, { method = 'GET', body } = {}) {
+  // serveur injoignable (réseau coupé, serveur arrêté) : une erreur en français, d'état 0, plutôt que « Failed to fetch »
   const r = await fetch(path, { method, headers: { ...H, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined });
+    body: body ? JSON.stringify(body) : undefined })
+    .catch(() => { throw Object.assign(new Error('Serveur injoignable'), { status: 0 }); });
   const j = await r.json().catch(() => null);
   if (r.status === 401) askKey();
   if (!r.ok) throw Object.assign(new Error((j && j.detail) || `erreur ${r.status}`), { status: r.status });
@@ -358,8 +400,16 @@ function route() {
 window.addEventListener('hashchange', route);
 
 // ---------------------------------------------------------------- l'état de la voiture, partagé par les onglets
+// `home._at` : l'heure où l'état a été reçu, pour que « relevé il y a 2 min » vieillisse avec l'écran ouvert (revue
+// d'usage du 16/12/2026, C8 : six minutes après l'arrêt du serveur, l'écran disait encore « il y a 2 min »).
+let offlineSince = null;  // serveur injoignable : l'heure du dernier état reçu ; null quand il répond
+const unreachable = e => e?.status === 0 || e?.status >= 502;
 async function loadHome() {
-  home = await api('/api/home');
+  let h;
+  try { h = await api('/api/home'); }
+  catch (e) { if (home && unreachable(e)) offlineSince ??= home._at; throw e; }
+  h._at = Date.now();
+  home = h; offlineSince = null;
   applyPaint(home.prefs?.paint);
   CAL_ID = home.calendar_id || null;
   updateBand();
@@ -370,12 +420,27 @@ function rerender() {
   updateBand();
   if (current === 'voiture') { renderCar(); loadBrief(); loadWeather(); }
 }
-// pendant une charge, l'état est relu chaque minute (le serveur relève la voiture à la minute près)
-setInterval(async () => {
-  if (document.hidden || !home?.session) return;
-  try { await loadHome(); } catch (e) { return; }
-  if (current === 'voiture' && sheet.hidden) { renderCar(); loadWeather(); }
-}, 60000);
+// L'état est relu chaque minute tant que la page est visible (un appel local, sans réseau extérieur), et dès qu'elle
+// revient au premier plan (appli posée sur l'écran d'accueil rouverte le lendemain). Rien n'a changé : seul l'âge du
+// relevé avance ; sinon l'onglet Voiture est redessiné (pas pendant qu'une feuille est ouverte).
+const homeSig = h => JSON.stringify(h, (k, v) => ['age_min', 'gps_age_min', 'checked_min', '_at'].includes(k) ? undefined : v);
+let refreshing = false, carStale = false;
+async function refreshHome() {
+  if (document.hidden || refreshing || !home) return;
+  refreshing = true;
+  const sig = homeSig(home), wasOff = offlineSince != null;
+  try { await loadHome(); }
+  catch (e) {
+    if (current === 'voiture' && sheet.hidden && offlineSince != null) { if (wasOff) ageTick(); else renderCar(); }
+    return;
+  } finally { refreshing = false; }
+  if (current !== 'voiture') return;
+  carStale ||= wasOff || homeSig(home) !== sig;
+  if (carStale && sheet.hidden) { carStale = false; renderCar(); loadBrief(); loadWeather(); }
+  else ageTick();
+}
+setInterval(refreshHome, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshHome(); });
 
 // ---------------------------------------------------------------- le bandeau de charge, au-dessus des onglets
 // Comme le mini-lecteur de l'appli Musique : présent sur tous les onglets pendant une session de charge, sauf sur
@@ -420,7 +485,9 @@ async function viewCar() {
   try { await loadHome(); } catch (e) {
     if (e.status === 401) return;  // la demande de clé est déjà à l'écran
     if (current !== 'voiture') return;
-    view.innerHTML = `<div class="top"><div><h1>Électron libre</h1></div></div><div class="brief bad"><h2>Le serveur ne répond pas.</h2><p>${esc(e.message)}</p></div>`;
+    if (home && offlineSince != null) { renderCar(); return; }  // l'écran reste, avec la ligne « Serveur injoignable »
+    view.innerHTML = `<div class="top"><div><h1>Électron libre</h1></div></div><div class="brief bad"><h2>Le serveur ne répond pas.</h2><p>${e.status === 0
+      ? 'Vérifie que le serveur tourne et que cet appareil le joint (Tailscale est-il actif ?), puis recharge la page.' : esc(e.message)}</p></div>`;
     return;
   }
   if (current !== 'voiture') return;  // on a changé d'onglet entre-temps
@@ -446,8 +513,57 @@ const climStoppable = c => c?.hvac_state ? ['on', 'on_stale', 'starting', 'stopp
 const climTitle = c => ({ on: 'Clim en marche', starting: 'Clim lancée', stopping: 'Arrêt demandé' })[c?.hvac_state]
   || (!c?.hvac_state && c?.hvac === 'on' ? 'Clim en marche' : 'Clim');
 
+// L'âge du relevé, qui avance avec l'écran ouvert. Quand le serveur a interrogé Renault bien après la dernière
+// nouvelle de la voiture (elle dort), on dit les deux : la voiture n'a rien envoyé, mais le serveur a bien regardé.
+function ageText(h) {
+  const c = h?.car;
+  if (!c || c.age_min == null) return '';
+  const el = (Date.now() - (h._at || Date.now())) / 60000;
+  const age = Math.round(c.age_min + el), chk = h.health?.checked_min;
+  if (chk != null) {
+    const k = Math.round(chk + el);
+    if (age >= 60 && age - k >= 30) return `, vue par Renault ${ago(age)}, vérifié ${ago(k)}`;
+  }
+  return `, relevé ${ago(age)}`;
+}
+// Sous le titre de l'onglet Voiture, ce qui empêche l'appli de suivre la voiture, avec quoi faire : serveur injoignable,
+// compte Renault pas relié ou à reconnecter, Renault en panne ou qui limite (champ `health` de /api/home), adresse de
+// la maison absente (`home_set`). Un vieux serveur sans ces champs : rien de plus. Une liste groupée d'iOS, un point
+// rouge quand il faut agir, un rond gris quand il n'y a qu'à attendre.
+const offlineText = () => `Ce que tu vois date de la dernière connexion, ${ago(Math.round((Date.now() - offlineSince) / 60000))}.`;
+// une ligne d'alerte : la première phrase (ou ce qui précède les deux-points) en titre, la suite en gris dessous
+function splitMsg(m) {
+  const s = String(m).trim(), x = /\.\s/.exec(s) || /\s:\s/.exec(s);
+  if (!x || !x.index) return [s.replace(/\.$/, ''), ''];
+  const rest = s.slice(x.index + x[0].length);
+  return [s.slice(0, x.index), rest[0].toUpperCase() + rest.slice(1) + (/[.!?»]$/.test(rest) ? '' : '.')];
+}
+// `tiled` : dans une liste à pictogrammes (Plus), le point prend la place d'un pictogramme, pour que les textes s'alignent
+const noticeRow = (cls, t, s, id, tiled) => `<div class="row"${id ? ` id="${id}"` : ''}>${tiled ? `<span class="tile"><span class="dot ${cls}"></span></span>` : `<span class="dot ${cls}"></span>`}
+  <div class="main"><div class="t wrap">${esc(t)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div></div>`;
+function notices(h) {
+  const out = [];
+  if (offlineSince != null) out.push(noticeRow('bad', 'Serveur injoignable', offlineText(), 'offline'));
+  const hl = h.health;
+  if (hl && hl.vehicle && hl.vehicle !== 'ok' && hl.text) out.push(noticeRow(['login', 'auth'].includes(hl.vehicle) ? 'bad' : 'warn', ...splitMsg(hl.text)));
+  if (h.home_set === false) out.push(noticeRow('warn', 'Adresse de la maison inconnue', 'Indique ton adresse dans config.yaml (home.address), puis redémarre.'));
+  return out.length ? `<div class="list" id="notices" style="margin-top:14px">${out.join('')}</div>` : '';
+}
+// sans redessiner l'écran : l'âge du relevé et celui de la dernière connexion
+function ageTick() {
+  const a = document.getElementById('age');
+  if (a && home) a.textContent = ageText(home);
+  const o = document.querySelector('#offline .s');
+  if (o && offlineSince != null) o.textContent = offlineText();
+}
+
 function renderCar() {
   const h = home, c = h.car, s = h.session;
+  carStale = false;
+  // le mot du jour et la météo déjà affichés restent en place pendant qu'on les relit (pas de clignotement)
+  const oldBrief = document.getElementById('brief'), oldWx = document.getElementById('wx');
+  const briefHtml = oldBrief && !oldBrief.classList.contains('skel') ? oldBrief.outerHTML
+    : '<div class="brief skel" id="brief"><h2>&nbsp;</h2><p>&nbsp;</p></div>';
   const intro = !introDone && !REDUCED && !document.hidden;
   const where = !c ? 'Pas encore de relevé' : [
     (c.plugged && s?.station_name && s.id_station !== 'maison' ? `${c.charging ? 'En charge' : 'Branchée'} sur ${s.station_name}`
@@ -464,9 +580,11 @@ function renderCar() {
   <div class="top">
     <div class="toprow"><button class="name" id="nm"><h1>${esc(displayName(h))}</h1>${I.down}</button>
       <div class="fresh" id="fresh"><button id="refresh" aria-label="Actualiser l'état de la voiture">${I.refresh}</button></div></div>
-    <p class="where">${esc(where)}<span class="age">, relevé ${ago(c?.age_min)}</span></p>
+    <p class="where">${esc(where)}<span class="age" id="age">${esc(ageText(h))}</span></p>
     ${h.can?.demo ? '<p class="demo-note">Voiture de démonstration : rien ne part vers une vraie voiture.</p>' : ''}
-    <div class="idline">${h.vehicle?.plate ? plateHtml(h.vehicle.plate) : ''}<span class="wx" id="wx">${c?.outside_temp != null ? `${fr(c.outside_temp)}\u00a0°C` : ''}</span></div>
+    <div class="idline">${h.vehicle?.plate ? plateHtml(h.vehicle.plate) : ''}<span class="wx" id="wx">${oldWx?.querySelector('.wxi') ? oldWx.innerHTML
+      : c?.outside_temp != null ? `${fr(c.outside_temp)}\u00a0°C` : ''}</span></div>
+    ${notices(h)}
   </div>
   <div class="stage ${c?.charging ? 'charging' : lvl ? 'low' : ''} ${intro ? 'intro' : ''}">
     <div class="carbox ${photo ? 'photo' : ''}">
@@ -483,7 +601,7 @@ function renderCar() {
     </div>
     <p class="status ${stCls}"><span class="led"></span>${esc(st)}${limit === 100 && !c?.charging ? ', limite de charge 100 %' : ''}</p>
   </div>
-  ${s ? chargeCard(s, c) : `<div class="brief skel" id="brief"><h2>&nbsp;</h2><p>&nbsp;</p></div>`}
+  ${s ? chargeCard(s, c) : briefHtml}
   <div class="controls">
     <button class="ctl ${hv}" id="cClimat" ${h.can.hvac ? '' : 'disabled'}><i>${I.fan}</i>${climTitle(c)}</button>
     <button class="ctl ${c?.charging ? 'on' : ''}" id="cCharge"><i>${I.bolt}</i>Charge</button>
@@ -516,7 +634,7 @@ function renderCar() {
 // chevron), un filet fin qui part du texte ; chacune ouvre son détail (10/12/2026)
 function carRows(h, c, s, limit, st) {
   const nxt = h.comfort?.next;
-  const clim = !h.can?.hvac ? 'Pas disponible sur cette voiture'
+  const clim = !h.can?.hvac ? (h.health?.vehicle === 'login' ? 'Disponible après la connexion à Renault' : 'Pas disponible sur cette voiture')
     : [c?.hvac_label ? capitalize(c.hvac_label) : climOn(c) ? 'En marche' : 'Arrêtée',
       c?.inside_temp != null ? `intérieur ${fr(c.inside_temp)}\u00a0°C` : '',
       nxt?.due ? `préchauffage ${when(nxt.due)}` : ''].filter(Boolean).join(', ');
@@ -626,6 +744,16 @@ const tile = (k, cls = k) => `<span class="tile ${cls}" aria-hidden="true">${G[k
 const hashPath = () => location.hash.replace(/^#\/?/, '').split('?')[0] || 'voiture';
 const subTop = (title, sub) => `<div class="top"><a class="back" href="#/plus">${I.left}Plus</a><h1>${esc(title)}</h1>${sub ? `<p class="where">${esc(sub)}</p>` : ''}</div>`;
 const notifToggle = n => `<label class="row toggle"><div class="main"><div class="t wrap">${esc(n.title)}</div><div class="s">${esc(n.help)}</div></div><input type="checkbox" data-k="${n.kind}" ${n.on ? 'checked' : ''}></label>`;
+// ntfy pas réglé : rien ne part, et l'appli le dit au lieu d'afficher « Toutes activées » (revue d'usage du 16/12/2026,
+// C1). Champ `notify` de /api/home ; un vieux serveur ne l'envoie pas : rien de plus.
+const notifOff = () => home?.notify?.configured === false;
+function notifAlert(tiled = true) {
+  const n = home?.notify;
+  if (n?.configured === false) return noticeRow('bad', 'Aucune notification ne peut partir', 'Règle ntfy : README, section Notifications.', null, tiled);
+  if (n?.configured && n.buttons === false) return noticeRow('warn', 'Les boutons des notifications sont coupés',
+    'Règle api.public_url dans config.yaml (l\'adresse https de ton serveur), puis redémarre.', null, tiled);
+  return '';
+}
 function wireToggles(box) {
   box.querySelectorAll('[data-k]').forEach(x => x.onchange = run(async () => {
     await api('/api/notifications', { method: 'POST', body: { [x.dataset.k]: x.checked } }); return x.checked;
@@ -660,16 +788,20 @@ async function viewMore(sub = []) {
       <a class="row nav" href="#/plus/appareils">${tile('phone')}<div class="main"><div class="t">Appareils</div><div class="s">${devs?.length ? esc(devs.map(d => d.name).join(', ')) : 'Relier un iPhone par QR code'}</div></div>${I.chev}</a>
     </div></section>
     <section class="block"><header><h2>Notifications</h2></header><div class="list">
+      ${notifAlert()}
       ${NOTIF_GROUPS.map(([k, title, kinds]) => {
         const ks = kinds.filter(x => byKind[x]), on = ks.filter(x => byKind[x].on).length;
-        return `<a class="row nav" href="#/plus/notif-${k}">${tile(k)}<div class="main"><div class="t">${esc(title)}</div><div class="s">${on === ks.length ? 'Toutes activées' : on ? `${on} sur ${ks.length} activées` : 'Toutes coupées'}</div></div>${I.chev}</a>`;
+        const sub = notifOff() ? 'Rien ne partira : ntfy n\'est pas réglé' : on === ks.length ? 'Toutes activées' : on ? `${on} sur ${ks.length} activées` : 'Toutes coupées';
+        return `<a class="row nav" href="#/plus/notif-${k}">${tile(k)}<div class="main"><div class="t">${esc(title)}</div><div class="s">${sub}</div></div>${I.chev}</a>`;
       }).join('')}
       <a class="row nav" href="#/plus/stationnement">${tile('park')}<div class="main"><div class="t">Stationnement</div><div class="s">${esc(parkingSummary(pk))}${byKind.stationnement && !byKind.stationnement.on ? ', rappel coupé' : ''}</div></div>${I.chev}</a>
     </div></section>
     <section class="block"><div class="list">
-      <div class="row">${tile('cal')}<div class="main"><div class="t">Calendrier « Charge Voiture »</div><div class="s">${CAL_ID ? 'Branché, relu toutes les 5 min. Un événement = un trajet ; un séjour = un aller et un retour.' : 'Pas encore branché.'}</div></div></div>
+      <div class="row">${tile('cal')}<div class="main"><div class="t">Calendrier « Charge Voiture »</div><div class="s">${home?.calendar_connected ?? CAL_ID
+        ? 'Branché, relu toutes les 5 min. Un événement = un trajet ; un séjour = un aller et un retour.'
+        : 'Pas encore branché. Copie l\'adresse secrète iCal du calendrier (Google Agenda, Paramètres, « Intégrer l\'agenda ») dans CHARGEPLAN_ICAL_URL, fichier .env, puis redémarre.'}</div></div></div>
     </div></section>
-    <p class="note">Les rappels que tu demandes toi-même (« rappelle-moi de débrancher ») partent toujours.</p>`;
+    ${notifOff() ? '' : '<p class="note">Les rappels que tu demandes toi-même (« rappelle-moi de débrancher ») partent toujours.</p>'}`;
   box.querySelector('#mCar').onclick = async () => { if (!home) await loadHome().catch(() => null); if (home) carSheet(); };
 }
 
@@ -682,7 +814,10 @@ async function morePage(page) {
     if (!box) return;
     if (list.error) { box.innerHTML = `<p class="empty">${esc(list.error)}</p>`; return; }
     const byKind = Object.fromEntries(list.map(n => [n.kind, n]));
-    box.innerHTML = `<div class="list" style="margin-top:22px">${grp[2].filter(k => byKind[k]).map(k => notifToggle(byKind[k])).join('')}</div>`;
+    if (!home) await loadHome().catch(() => null);
+    const alert = notifAlert(false);
+    box.innerHTML = `${alert ? `<div class="list" style="margin-top:22px">${alert}</div>` : ''}
+      <div class="list" style="margin-top:22px">${grp[2].filter(k => byKind[k]).map(k => notifToggle(byKind[k])).join('')}</div>`;
     wireToggles(box);
     return;
   }
@@ -712,6 +847,20 @@ function devLine(d) {
   return s[0].toUpperCase() + s.slice(1);
 }
 
+// L'adresse du QR code doit être joignable par l'autre appareil : l'iPhone refuse le http hors de lui-même et des
+// adresses Tailscale (ios/Shared/Server.swift), et « localhost » ne mène qu'à l'appareil qui l'ouvre.
+function pairWarning(webUrl, web) {
+  let u;
+  try { u = new URL(webUrl); } catch (e) { return null; }
+  const h = u.hostname.toLowerCase();
+  if (['localhost', '127.0.0.1', '[::1]'].includes(h) || h.endsWith('.localhost'))
+    return `Cette adresse ne marche que sur cette machine. Ouvre cette page par l'adresse que ${web ? 'l\'autre appareil' : 'l\'iPhone'} peut joindre.`;
+  const ts = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
+  if (!web && u.protocol === 'http:' && !(ts && +ts[1] >= 64 && +ts[1] <= 127))
+    return 'L\'iPhone refusera cette adresse (pas de https). Ouvre cette page par l\'adresse https de ton serveur (tailscale serve).';
+  return null;
+}
+
 async function devicesPage() {
   view.innerHTML = subTop('Appareils', 'Chaque appareil a sa propre clé, donnée une seule fois par un QR code ou un lien, jamais tapée.')
     + '<div id="pg"><div class="list" style="margin-top:22px">' + skel(2) + '</div></div>';
@@ -735,8 +884,13 @@ async function devicesPage() {
       draw(await api(`/api/v1/devices/${b.dataset.rm}`, { method: 'DELETE' }));
     }, 'Appareil retiré'));
     const close = () => { clearInterval(timer); box.querySelector('#qr').innerHTML = ''; box.querySelector('#adds').hidden = false; };
-    const show = web => run(async () => {
-      const p = await api('/api/v1/pairing', { method: 'POST' });
+    // `owner` : le lien relie un navigateur principal de plus (il pourra relier et retirer des appareils), décidé le
+    // 16/12/2026 pour ne plus dépendre d'un seul navigateur ; `origin` : l'adresse par laquelle ce navigateur voit le
+    // serveur, que le serveur peut reprendre dans le QR code quand api.public_url est vide
+    const show = (web, owner = false) => run(async () => {
+      const p = await api('/api/v1/pairing', { method: 'POST', body: { origin: location.origin, owner: !!(web && owner) } });
+      // `warning` du serveur : ce que l'iPhone fera de l'adresse ; pour un navigateur, seul « localhost » pose problème
+      const warn = web ? pairWarning(p.web_url, true) : p.warning || pairWarning(p.web_url, false);
       const known = new Set(devs.map(d => d.id)), until = new Date(p.expires);
       const total = Math.max(1, (until - Date.now()) / 1000);
       const steps = web
@@ -749,16 +903,21 @@ async function devicesPage() {
       q.innerHTML = `<section class="pair" aria-labelledby="pairT">
         <div class="pair-head"><h2 id="pairT">${web ? 'Relier un navigateur' : 'Relier un iPhone'}</h2>
           <button class="btn small ghost" id="pairX">Annuler</button></div>
+        ${web ? `<div class="list"><label class="row toggle"><div class="main"><div class="t">Navigateur principal</div>
+          <div class="s">Peut relier et retirer des appareils</div></div><input type="checkbox" id="pairOwner" ${owner ? 'checked' : ''}></label></div>` : ''}
         <div class="pair-qr" id="pairQr">${web ? p.web_svg : p.svg}</div>
         <div class="pair-time" aria-hidden="true"><i id="pairBar"></i></div>
         <p class="pair-left" id="pairLeft" aria-live="polite"></p>
+        ${warn ? `<div class="list" style="margin-top:12px">${noticeRow('bad', ...splitMsg(warn))}</div>` : ''}
         <ol class="steps">${steps.map(s => `<li>${s}</li>`).join('')}</ol>
         ${web ? '<button class="btn wide" id="copyLink">Copier le lien</button>' : ''}
         ${!web && /iPhone|iPad/.test(navigator.userAgent) ? `<a class="btn wide" id="pairOpen" href="${esc(p.url)}">Relier cet iPhone</a>` : ''}
-        <p class="pair-alt">${web ? 'Ce navigateur aura sa propre clé, retirable ici.'
+        <p class="pair-alt">${web ? (owner ? 'Ce navigateur aura sa propre clé et pourra relier et retirer des appareils, comme celui-ci. Retirable ici.'
+            : 'Ce navigateur aura sa propre clé, retirable ici.') + ` Appli posée sur l'écran d'accueil d'un iPhone : copie le lien, ouvre l'appli, colle-le.`
           : 'L\'appli est déjà ouverte ? Plus, Serveur et clé, « Scanner le QR code du serveur ».'}</p>
       </section>`;
       q.querySelector('#pairX').onclick = close;
+      q.querySelector('#pairOwner')?.addEventListener('change', e => show(true, e.target.checked)());  // un autre code, de l'autre rôle
       q.querySelector('#copyLink')?.addEventListener('click', run(async () => { await navigator.clipboard.writeText(p.web_url); }, 'Lien copié, valable une seule fois'));
       box.querySelector('#adds').hidden = true;
       q.querySelector('.pair').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -772,7 +931,7 @@ async function devicesPage() {
           document.getElementById('pairQr').classList.add('gone');
           document.querySelectorAll('#copyLink, #pairOpen').forEach(x => x.remove());  // un lien mort ne se copie pas
           el.innerHTML = 'Code périmé. <button class="link" id="pairAgain">Nouveau code</button>';
-          document.getElementById('pairAgain').onclick = show(web);
+          document.getElementById('pairAgain').onclick = show(web, owner);
           return;
         }
         el.textContent = `Valable encore ${Math.floor(left / 60)} min ${String(left % 60).padStart(2, '0')} s, une seule fois.`;
@@ -891,7 +1050,9 @@ async function loadBrief() {
   const el = document.getElementById('brief');
   if (el) {
     el.className = `brief ${b.tone}`;
-    el.innerHTML = `<h2>${esc(b.title)}</h2>${b.detail ? `<p>${esc(b.detail)}</p>` : ''}
+    // le texte qui dit quoi faire est déjà dans le bandeau sous le titre (champ `health`) : pas deux fois à l'écran
+    const shown = b.detail && home?.health?.vehicle && home.health.vehicle !== 'ok' && b.detail === home.health.text;
+    el.innerHTML = `<h2>${esc(b.title)}</h2>${b.detail && !shown ? `<p>${esc(b.detail)}</p>` : ''}
       ${(b.extra || []).map(x => `<div class="extra">${I.snow}<span>${esc(x)}</span></div>`).join('')}`;
   }
   const fc = b.forecast, blk = document.getElementById('fcBlock');
@@ -1034,7 +1195,12 @@ async function refreshCar() {
   if (!home?.can?.poll) return chargeSheet();
   f.classList.add('busy');
   try { await api('/api/vehicle/poll', { method: 'POST' }); await loadHome(); rerender(); toast('État de la voiture à jour'); }
-  catch (e) { toast('La voiture ne répond pas : ' + e.message); }
+  catch (e) {
+    // 502 : le serveur dit pourquoi (compte Renault à relier, Renault en panne...), 429 : relevé demandé il y a moins de
+    // 30 s ; leur texte se montre tel quel. L'état relu porte le bandeau qui explique (champ `health`).
+    if (e.status === 502) { await loadHome().catch(() => null); rerender(); }
+    toast([0, 429, 502].includes(e.status) ? e.message : 'La voiture ne répond pas : ' + e.message);
+  }
   finally { document.getElementById('fresh')?.classList.remove('busy'); }
 }
 
@@ -1355,6 +1521,10 @@ async function tariffSheet(e, onDone) {
 // ---------------------------------------------------------------- onglet Bornes
 // La carte en plein écran et, par-dessus, un tiroir comme celui de Plans : tes favorites en direct, puis les bornes
 // autour de la voiture. Trois crans (bas, moitié, haut) ; on le tire, on le lance, il suit le doigt.
+// Base des bornes pas encore téléchargée (serveur neuf, ou premier téléchargement raté) : la carte le dit au lieu de
+// « Aucune borne ici » (revue d'usage du 16/12/2026, C6 ; champ `stations` de /api/home, absent d'un vieux serveur)
+const BASE_MSG = 'La base des bornes se télécharge (130 Mo), reviens dans quelques minutes.';
+const noBase = () => home?.stations === 0;
 async function viewMap() {
   view.innerHTML = `<div class="map-wrap" id="mw"><div id="map"></div>
     <div class="map-top">
@@ -1494,7 +1664,7 @@ async function viewMap() {
     res = res.filter(e => !favIds.has(e.id_station)).slice(0, 8);
     const el = document.getElementById('nearby'); if (!el) return;
     document.getElementById('nearBlock').hidden = false;
-    el.innerHTML = res.length ? res.map(stationRow).join('') : '<div class="empty">Aucune borne fiable à moins de 5 km.</div>';
+    el.innerHTML = res.length ? res.map(stationRow).join('') : `<div class="empty">${noBase() ? BASE_MSG : 'Aucune borne fiable à moins de 5 km.'}</div>`;
     el.querySelectorAll('[data-st]').forEach(b => b.onclick = () => pick(res.find(x => x.id_station === b.dataset.st)));
   }
   loadFavs(); loadNear();
@@ -1511,6 +1681,7 @@ async function viewMap() {
       const fc = await api(`/api/chargers?bbox=${bbox}&mode=${mode}&soc_to=${socTo(home?.car?.soc)}&min_score=${reliable ? 60 : 0}`);
       if (my !== seq) return;
       layer.clearLayers();
+      if (noBase() && !fc.features?.length) return say(BASE_MSG);
       if (fc.too_large) return say(reach ? portee() : 'Zoome pour voir les bornes');
       fc.features.forEach(f => {
         const e = f.properties, cls = relCls(e), price = kwhPrice(e);
@@ -1733,12 +1904,15 @@ async function viewBilan() {
   const m = location.hash.match(/^#\/relier\?c=([\w-]{10,100})$/);
   if (!m) return route();
   history.replaceState(null, '', location.pathname);  // le code ne reste pas dans l'adresse
-  const r = await fetch('/api/v1/pairing/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: m[1], name: deviceName() }) }).catch(() => null);
-  const j = r ? await r.json().catch(() => null) : null;
-  if (r && r.ok && j && j.key) { keep(j.key); location.reload(); return; }
+  // Ce navigateur a déjà une clé qui marche : le lien ne la remplace pas (le navigateur principal y perdrait son rôle,
+  // même règle que `?token=`), et le code reste bon pour l'appareil à qui il était destiné.
+  if (TOKEN && (await fetch('/api/v1/devices', { headers: H }).catch(() => null))?.ok) {
+    route(); toast('Ce navigateur est déjà relié : ouvre ce lien dans l\'autre navigateur.'); return;
+  }
+  const key = await claimCode(m[1]);
+  if (key) { keep(key); location.reload(); return; }
   keyAsked = true;
   document.getElementById('view').innerHTML = `<div class="top"><div><h1>Électron libre</h1><p class="where">Lien refusé.</p></div></div>
-    <div class="brief"><h2>Ce lien ne marche plus</h2><p>Il est périmé (10 minutes) ou a déjà servi. Demandes-en un nouveau sur un
-    appareil déjà relié : Plus, Appareils, « Relier un navigateur ».</p></div>`;
+    <div class="brief"><h2>Ce lien ne marche plus</h2><p>Il est périmé (10 minutes) ou a déjà servi. Demandes-en un nouveau au
+    navigateur principal : Plus, Appareils, « Relier un navigateur ».</p></div>`;
 })();

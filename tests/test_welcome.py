@@ -65,6 +65,50 @@ def test_un_telephone_ne_relie_rien_et_le_dernier_proprietaire_reste(client, svc
     assert client.get("/api/v1/welcome").json()["open"] is True
 
 
+def _restart(svc):  # noqa: F811
+    return TestClient(create_app(svc, with_jobs=False))
+
+
+def test_l_accueil_ne_revient_pas_apres_un_redemarrage_si_la_cle_principale_a_servi(client, svc):  # noqa: F811
+    # revue de sécurité du 16/12/2026 : avant, un serveur jamais « accueilli » rouvrait l'accueil 15 min après chaque
+    # redémarrage, même relié par la clé principale ; n'importe quel appareil du réseau privé pouvait le prendre
+    assert client.get("/api/prefs", headers=bearer(MASTER)).status_code == 200
+    again = _restart(svc)
+    assert again.get("/api/v1/welcome").json()["open"] is False
+    assert again.post("/api/v1/welcome", json={"name": "intrus"}).status_code == 403
+
+
+def test_l_accueil_ne_revient_pas_si_un_appareil_a_ete_relie(svc):  # noqa: F811
+    svc.cfg["api"]["local_without_key"] = False
+    svc.cfg["api"]["token"] = MASTER
+    devices.add(svc.con, "iPhone")            # relié par `chargeplan pair` ou `device-key`, sans l'accueil
+    c = _restart(svc)
+    assert c.get("/api/v1/welcome").json()["open"] is False
+    assert c.post("/api/v1/welcome", json={"name": "intrus"}).status_code == 403
+
+
+def test_un_serveur_vierge_garde_son_accueil_a_chaque_demarrage(client, svc):  # noqa: F811
+    assert client.get("/api/v1/welcome").json()["open"] is True
+    assert _restart(svc).get("/api/v1/welcome").json()["open"] is True
+    assert _restart(svc).get("/api/v1/welcome").json()["open"] is True
+
+
+def test_la_reouverture_dure_24_heures_au_plus(client, svc):  # noqa: F811
+    devices.add(svc.con, "iPhone")
+    assert client.get("/api/prefs", headers=bearer(MASTER)).status_code == 200
+    devices.reopen_welcome(svc.con)
+    c = _restart(svc)
+    assert c.get("/api/prefs", headers=bearer(MASTER)).status_code == 200   # la clé principale ne la referme pas
+    assert c.get("/api/v1/welcome").json()["open"] is True
+    assert c.post("/api/v1/welcome", json={"name": "Safari"}).status_code == 200
+    assert c.get("/api/v1/welcome").json()["open"] is False
+    # une réouverture vieille de plus de 24 h ne compte plus
+    svc.con.execute("DELETE FROM device WHERE role='owner'")
+    svc.con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('welcome_reopen', '2020-01-01T00:00:00+00:00')")
+    svc.con.commit()
+    assert _restart(svc).get("/api/v1/welcome").json()["open"] is False
+
+
 @pytest.mark.parametrize("headers", [
     {"X-Forwarded-For": "203.0.113.5"},                    # un relais annonce une adresse d'Internet
     {"X-Forwarded-For": "192.168.1.20, 203.0.113.5"},

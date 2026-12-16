@@ -2,7 +2,7 @@
 
 Promesse : dans /api/v1, un champ ne change jamais de nom ni de sens ; on peut en ajouter, jamais en retirer sans
 passer à /api/v2. Tout exige la clé de l'API (en-tête « Authorization: Bearer <clé> »). La description complète est
-servie par le serveur lui-même : /docs (pages) et /openapi.json (machine), section « v1 ».
+servie par le serveur lui-même avec `api.docs: true` : /docs (pages) et /openapi.json (machine), section « v1 ».
 
 Les routes sans version (/api/...) restent celles de l'appli web : elles peuvent bouger sans prévenir.
 """
@@ -17,7 +17,7 @@ from typing import Callable
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import comfort, favorites, insights, monthly, notify, session, weekly
+from . import comfort, db, favorites, insights, monthly, notify, session, weekly
 from .vehicle import VehicleState, latest_state, store_state
 
 log = logging.getLogger(__name__)
@@ -134,6 +134,13 @@ class Drive(BaseModel):
     source: str | None = Field(None, description="voiture (appli de la voiture, en direct) ou cloud (Renault)")
 
 
+class Health(BaseModel):
+    vehicle: str = Field("ok", description="ok, login (compte Renault pas relié), auth (à reconnecter), quota "
+                                           "(Renault limite les demandes), down (Renault ne répond plus)")
+    text: str | None = Field(None, description="Ce qu'il faut dire et faire, prêt à afficher")
+    checked_min: int | None = Field(None, description="Minutes depuis le dernier relevé réussi")
+
+
 class Glance(BaseModel):
     """Tout ce qu'un widget, une complication de montre ou l'écran CarPlay affiche, en un appel léger."""
     v: int = 1
@@ -147,6 +154,7 @@ class Glance(BaseModel):
     favorite: Favorite | None = Field(None, description="Meilleure borne favorite à proximité, libre de préférence")
     weather: Weather | None = Field(None, description="Météo à la voiture (ajouté le 8/12/2026)")
     drive: Drive | None = Field(None, description="Présent seulement quand la voiture roule (ajouté le 10/12/2026)")
+    health: Health | None = Field(None, description="La voiture est-elle relevée ? Sinon quoi faire (ajouté le 16/12/2026)")
 
 
 class Planned(BaseModel):
@@ -203,6 +211,14 @@ class PairingOut(BaseModel):
                                           "dans le fragment, jamais envoyé au serveur ni aux relais)")
     web_svg: str = Field(..., description="Le QR code du lien pour un navigateur")
     expires: str
+    warning: str | None = Field(None, description="L'adresse du QR code ne marchera pas sur un iPhone (pas de https, "
+                                                  "ou adresse de cette machine) : le dire sous le QR code")
+
+
+class PairingIn(BaseModel):
+    origin: str | None = Field(None, max_length=200, description="location.origin du navigateur : l'adresse par "
+                                                                 "laquelle il voit le serveur (pour le QR code)")
+    owner: bool = Field(False, description="Relier un navigateur principal de plus (il relie et retire les appareils)")
 
 
 class ClaimIn(BaseModel):
@@ -225,6 +241,21 @@ class Device(BaseModel):
 
 class WelcomeIn(BaseModel):
     name: str | None = Field(None, max_length=60, description="« Safari sur Mac »...")
+    origin: str | None = Field(None, max_length=200, description="location.origin du navigateur (voir PairingIn)")
+
+
+def learn_origin(svc, request: Request, origin: str | None) -> str | None:
+    """L'adresse vue par le navigateur, si elle est crédible ; en https et sans `api.public_url` réglé, elle devient
+    l'adresse publique du serveur (QR code, boutons des notifications), gardée en base (16/12/2026)."""
+    from . import security
+    o = security.browser_origin(origin, request)
+    a = svc.cfg["api"]
+    if o and o.startswith("https://") and (not a.get("public_url") or a.get("_public_url_auto")) \
+            and a.get("public_url") != o:
+        a["public_url"], a["_public_url_auto"] = o, True
+        db.set_meta(svc.con, "public_url:auto", o)
+        log.info("adresse publique apprise du navigateur principal")
+    return o
 
 
 class WelcomeOut(BaseModel):
@@ -481,7 +512,15 @@ def glance(svc, now: datetime | None = None) -> Glance:
                   brief=Brief(title=b.get("title") or "", detail=b.get("detail"), tone=b.get("tone") or "ok"),
                   next_trip=_trip(trips[0]) if trips else None,
                   favorite=_favorite(svc, c.get("lat"), c.get("lon")), weather=_weather(svc, now),
-                  drive=_drive(svc, now))
+                  drive=_drive(svc, now), health=_health(svc))
+
+
+def _health(svc) -> "Health | None":
+    try:
+        h = svc.health()
+    except Exception:  # noqa: BLE001  (serveur plus ancien ou état illisible : on n'en dit rien)
+        return None
+    return Health(vehicle=h.get("vehicle") or "ok", text=h.get("text"), checked_min=h.get("checked_min"))
 
 
 def car_name(svc, h: dict | None = None) -> str:
@@ -724,14 +763,18 @@ def router(svc, auth: Callable) -> APIRouter:
             raise HTTPException(403, "seul le navigateur principal (ou la clé principale) relie ou retire un appareil")
 
     @r.post("/pairing", response_model=PairingOut, summary="Un QR code pour relier un appareil (valable 10 min, usage unique)")
-    async def post_pairing(request: Request):
-        from . import devices
+    async def post_pairing(request: Request, body: PairingIn | None = None):
+        from . import devices, security
         _owner(request)
-        code, expires = devices.new_pairing(svc.con)
-        server = (svc.cfg["api"].get("public_url") or "").split("?")[0].rstrip("/") or str(request.base_url).rstrip("/")
+        body = body or PairingIn()
+        seen = learn_origin(svc, request, body.origin)
+        code, expires = devices.new_pairing(svc.con, owner=body.owner)
+        # l'adresse du QR code : api.public_url, sinon celle du navigateur, sinon celle de la requête
+        server = ((svc.cfg["api"].get("public_url") or "").split("?")[0].rstrip("/") or seen
+                  or str(request.base_url).rstrip("/"))
         url, web = devices.pair_url(server, code), devices.web_pair_url(server, code)
         return PairingOut(url=url, svg=devices.qr_svg(url), web_url=web, web_svg=devices.qr_svg(web),
-                          expires=expires.isoformat(timespec="seconds"))
+                          expires=expires.isoformat(timespec="seconds"), warning=security.address_warning(server))
 
     def _devices(request: Request) -> list[Device]:
         from . import devices

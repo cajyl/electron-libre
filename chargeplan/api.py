@@ -22,7 +22,6 @@ from . import (api_v1, comfort, db, devices, favorites, insights, monthly, notif
 from .chargers import ChargeRequest, evaluate_station, price_window
 from .jobs import run_jobs
 from .service import Service
-from .vehicle import latest_state
 
 log = logging.getLogger(__name__)
 
@@ -138,9 +137,14 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
             task.cancel()
 
     a = svc.cfg["api"]
-    # /docs et /redoc chargent leur code depuis un CDN : coupés, sauf api.docs: true (le schéma reste sur /openapi.json)
-    app = FastAPI(title="Électron libre", lifespan=lifespan,
-                  docs_url="/docs" if a.get("docs") else None, redoc_url=None)
+    # /docs et /redoc chargent leur code depuis un CDN : coupés, sauf api.docs: true
+    # /openapi.json aussi, sans api.docs : un serveur exposé ne se reconnaît pas d'une requête (16/12/2026)
+    app = FastAPI(title="Électron libre", lifespan=lifespan, docs_url="/docs" if a.get("docs") else None,
+                  redoc_url=None, openapi_url="/openapi.json" if a.get("docs") else None)
+    configured_public = a.get("public_url") if not a.get("_public_url_auto") else None   # écrite par l'utilisateur
+    if not a.get("public_url") and db.get_meta(svc.con, "public_url:auto"):
+        # l'adresse https apprise du navigateur principal (voir api_v1.learn_origin)
+        a["public_url"], a["_public_url_auto"] = db.get_meta(svc.con, "public_url:auto"), True
     app.add_middleware(security.BodyLimit)
     local_ok = bool(a.get("local_without_key"))
     local_names = security.LOCAL_NAMES | {str(x).lower() for x in (a.get("local_names") or [])}
@@ -157,6 +161,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     if n.get("topic") and not n.get("token") and len(n["topic"]) < 20:
         log.warning("sujet ntfy de %d caractères sans jeton : n'importe qui peut le deviner et lire tes alertes ; "
                     "prends un nom long et imprévisible, ou ton propre ntfy avec un jeton", len(n["topic"]))
+
+    master_seen: list[bool] = []   # la clé principale a-t-elle servi depuis le démarrage ?
 
     async def auth(request: Request):
         # async : dans la boucle principale, comme les routes. En fil à part (fonction simple), la vérification
@@ -178,6 +184,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
                 return
         if token and got and hmac.compare_digest(got.encode(), token.encode()):
             request.state.principal = "master"
+            if not master_seen:
+                # la clé principale a servi : le serveur n'est plus vierge, l'accueil se ferme (16/12/2026)
+                master_seen.append(True)
+                devices.close_welcome(svc.con)
             return
         # bouton de notification : signature propre à ce chemin, ces paramètres et cette méthode, à usage unique
         if token and notify.check_signed(token, request.url.path, list(request.query_params.multi_items()),
@@ -199,6 +209,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         response = await call_next(request)
         for k, v in security.SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
+        if request.url.path.startswith(("/docs", "/redoc")):
+            response.headers["Content-Security-Policy"] = security.CSP_DOCS
         return response
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -209,7 +221,9 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     # réseau de la maison ou le tailnet (voir security.is_private_request et SECURITY.md)
     started = time.monotonic()
     welcome_s = float(a.get("welcome_minutes", security.WELCOME_MINUTES)) * 60   # 0 : pas d'accueil
-    public_host = urlsplit(str(a.get("public_url") or "")).hostname
+    # seulement l'adresse écrite dans config.yaml : une adresse apprise du navigateur ne devient jamais un nom de
+    # confiance pour l'accueil (revue automatique du 16/12/2026)
+    public_host = urlsplit(str(configured_public or "")).hostname
     trusted_names = local_names | ({public_host.lower()} if public_host else set())
 
     def welcome_state(request: Request) -> tuple[str | None, int]:
@@ -239,6 +253,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         key = devices.claim_owner(svc.con, body.name)
         if not key:
             raise HTTPException(409, api_v1.WELCOME_REFUSED["owner"])
+        api_v1.learn_origin(svc, request, body.origin)
         name = (body.name or "Navigateur")[:60]
         log.warning("accueil : %s est maintenant le propriétaire de ce serveur", name)
         await asyncio.to_thread(notify.send, svc.cfg["notify"], "Ton serveur a un propriétaire",
@@ -310,7 +325,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.post("/api/favorites/refresh", dependencies=[Depends(auth)])
     async def favorites_refresh(lat: float | None = None, lon: float | None = None):
-        done = favorites.refresh_if_stale(svc)
+        done = await favorites.refresh_if_stale_async(svc)
         return {"refreshed": done, **favorites.items(svc, lat, lon)}
 
     @app.post("/api/favorites", dependencies=[Depends(auth)])
@@ -446,9 +461,15 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         return FileResponse(STATIC / "rappel.html")
 
     # ---- rappels : plus tard, pas ce soir, rappel de débranchement --------------------
+    def _iso_or_422(v: str) -> datetime:
+        try:
+            return datetime.fromisoformat(v)
+        except ValueError as e:
+            raise HTTPException(422, "date attendue au format ISO (2026-12-16T08:10)") from e
+
     def _when(minutes: float | None, until: str | None):
         if until:
-            w = datetime.fromisoformat(until)
+            w = _iso_or_422(until)
             return None, (w if w.tzinfo else w.replace(tzinfo=svc.tz))
         return minutes or 60, None
 
@@ -484,7 +505,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
             raise HTTPException(400, str(e)) from e
 
     @app.get("/api/bilan", dependencies=[Depends(auth)])
-    async def bilan(m: str | None = None):
+    async def bilan(m: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")):
         now = datetime.now(svc.tz)
         y, mo = (map(int, m.split("-")) if m else (now.year, now.month))
         return monthly.report(svc, y, mo)
@@ -506,7 +527,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.post("/api/departure", dependencies=[Depends(auth)])
     async def departure(at: str, title: str | None = None):
-        when = comfort.next_occurrence(svc, at) if len(at) <= 5 else datetime.fromisoformat(at)
+        try:
+            when = comfort.next_occurrence(svc, at) if len(at) <= 5 else datetime.fromisoformat(at)
+        except ValueError as e:
+            raise HTTPException(422, "heure attendue sous la forme 08:10 ou une date ISO") from e
         if when.tzinfo is None:
             when = when.replace(tzinfo=svc.tz)
         return comfort.add_departure(svc, when, title)
@@ -624,7 +648,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @app.post("/api/week/snooze", dependencies=[Depends(auth)])
     async def week_snooze(minutes: int | None = None, until: str | None = None, mode: str = "semaine"):
         if until:
-            when = datetime.fromisoformat(until)
+            when = _iso_or_422(until)
             when = when if when.tzinfo else when.replace(tzinfo=svc.tz)
         else:
             from datetime import timedelta
@@ -675,11 +699,20 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.post("/api/vehicle/poll", dependencies=[Depends(auth)])
     async def poll():
-        # un relevé chez Renault au plus toutes les 30 s ; entre-temps, le dernier relevé
+        # un relevé chez Renault au plus toutes les 30 s ; entre-temps, on le dit (avant : l'ancien état, présenté
+        # comme « à jour »). Un échec rend un texte qui dit quoi faire (compte à relier, Renault en panne : 16/12/2026)
         if svc.cooldown.wait("releve", seconds=30):
-            st = latest_state(svc.con)
-        else:
+            raise HTTPException(429, "Relevé demandé il y a moins de 30 s : réessaie dans un instant.")
+        try:
             st = await svc.poll_vehicle()
+        except Exception as e:  # noqa: BLE001
+            text = None
+            try:
+                text = svc.health().get("text")
+            except Exception:  # noqa: BLE001
+                pass
+            log.warning("relevé demandé : %s", security.safe(e))
+            raise HTTPException(502, text or f"La voiture ne répond pas : {security.safe(e)}") from e
         return asdict(st) if st else None
 
     @app.post("/api/vehicle/soc", dependencies=[Depends(auth)])
@@ -689,7 +722,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @app.get("/api/chargers", dependencies=[Depends(auth)])
     async def chargers(bbox: str, soc_from: float | None = None, soc_to: float = 80, mode: str = "auto",
                        min_kw: float = 0, min_score: int = 0):
-        min_lon, min_lat, max_lon, max_lat = map(float, bbox.split(","))
+        try:
+            min_lon, min_lat, max_lon, max_lat = map(float, bbox.split(","))
+        except ValueError as e:
+            raise HTTPException(422, "bbox attendu : ouest,sud,est,nord") from e
         if (max_lon - min_lon) * (max_lat - min_lat) > 1.5:
             return {"type": "FeatureCollection", "features": [], "too_large": True}
         if soc_from is None:
@@ -751,6 +787,6 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         if svc.cooldown.wait("refresh:lourd" if heavy else "refresh:dynamique", seconds=1800 if heavy else 120):
             raise HTTPException(429, "bornes déjà mises à jour à l'instant")
         kinds = ("statique", "dynamique", "tarifs") if kind == "all" else (kind,)
-        return svc.refresh_chargers(kinds)
+        return await svc.refresh_chargers_async(kinds)
 
     return app

@@ -1,6 +1,8 @@
 FROM python:3.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CHARGEPLAN_CONFIG=/config/config.yaml
+# HOME dans /tmp : le conteneur peut tourner sous l'utilisateur de la machine (PUID et PGID, docker-compose.yml),
+# qui n'a pas de dossier personnel dans l'image
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CHARGEPLAN_CONFIG=/config/config.yaml HOME=/tmp
 WORKDIR /app
 # dépendances figées avec leurs empreintes (requirements.lock, `uv pip compile --generate-hashes`) : une version
 # piégée publiée demain sur PyPI n'entre pas dans l'image

@@ -16,7 +16,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import db, notify
+from . import db, notify, security
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,9 @@ def auto_on(svc) -> bool:
     Réglé dans les applis (8/12/2026) ; par défaut, ce que dit la config. Les départs notés à la main
     (« Je pars à 8 h 10 ») sont toujours préparés : c'est une demande explicite."""
     v = db.get_meta(svc.con, "comfort:auto")
-    return svc.cfg["comfort"]["enabled"] if v is None else v == "1"
+    if v is None:   # jamais réglé dans une appli : éteint, sauf `comfort.auto: true` dans la config (16/12/2026)
+        return bool(svc.cfg["comfort"]["enabled"] and svc.cfg["comfort"].get("auto"))
+    return v == "1"
 
 
 def set_auto(svc, on: bool) -> None:
@@ -107,6 +109,8 @@ def departures(svc, now: datetime, hours: float = 24, trips: bool = True) -> lis
     out = []
     if trips:
         for t in svc.upcoming_trip_list(hours, now=now):
+            if t.get("invited"):
+                continue   # une invitation d'un tiers ne lance jamais la clim (elle reste dans Trajets)
             out.append({"id": t["id"], "title": t["title"], "depart": datetime.fromisoformat(t["depart"]),
                         "manual": False})
     end = (now + timedelta(hours=hours)).isoformat()
@@ -226,6 +230,9 @@ async def start_now(svc, key: str | None = None, temperature: float | None = Non
     return "lancé"
 
 
+AUTO_MIN_SOC = 30   # sous ce %, voiture débranchée, le mode auto ne lance pas la clim
+
+
 async def run_due(svc, now: datetime | None = None) -> list[str]:
     now = now or datetime.now(timezone.utc)
     done = []
@@ -241,6 +248,17 @@ async def run_due(svc, now: datetime | None = None) -> list[str]:
         if now - datetime.fromisoformat(r["due_ts"]) > timedelta(minutes=20):
             svc.con.execute("UPDATE scheduled_action SET status='missed' WHERE key=?", (r["key"],))
             continue
+        if not r["key"].startswith("hvac:dep"):
+            # lancement automatique : pas sur une batterie basse et débranchée (16/12/2026) ; un départ noté à la main
+            # (« Je pars à ») reste servi, c'est une demande explicite
+            soc, st = svc.soc_now()
+            if st is not None and not st.plugged and soc is not None and soc < AUTO_MIN_SOC:
+                svc.con.execute("UPDATE scheduled_action SET status='skipped', result=? WHERE key=?",
+                                (f"batterie à {soc:.0f} %, débranchée", r["key"]))
+                notify.send(svc.cfg["notify"], "Préchauffage non lancé",
+                            f"Batterie à {soc:.0f} % et voiture débranchée : je garde l'autonomie pour "
+                            f"{p.get('title', 'ton départ')}.", 2, ["car"], kind="prechauffage")
+                continue
         try:
             if svc.cfg["comfort"].get("dry_run"):
                 result = "simulation"
@@ -258,8 +276,9 @@ async def run_due(svc, now: datetime | None = None) -> list[str]:
                         kind="prechauffage")
             done.append(r["key"])
         except Exception as e:  # noqa: BLE001
-            log.warning("préchauffage : %s", e)
-            svc.con.execute("UPDATE scheduled_action SET status='failed', result=? WHERE key=?", (str(e), r["key"]))
+            log.warning("préchauffage : %s", security.safe(e))
+            svc.con.execute("UPDATE scheduled_action SET status='failed', result=? WHERE key=?",
+                            (security.safe(e), r["key"]))
             notify.send(svc.cfg["notify"], "Préchauffage refusé par la voiture",
                         f"{e}. Batterie trop basse ? Lance-le depuis l'appli My Renault.", 4, ["warning"],
                         kind="prechauffage")

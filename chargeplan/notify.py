@@ -11,7 +11,7 @@ import hmac
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
@@ -102,7 +102,8 @@ def check_signed(token: str, path: str, params: list[tuple[str, str]], now: floa
     now = now if now is not None else time.time()
     if method.upper() != "POST" or not exp.isdigit() or not sig or int(exp) < now:
         return False
-    if not hmac.compare_digest(sig, _sig(token, method, path, params, exp)):
+    # en octets : une signature non ASCII faisait lever compare_digest (erreur 500 sans clé, 16/12/2026)
+    if not hmac.compare_digest(sig.encode(), _sig(token, method, path, params, exp).encode()):
         return False
     if con is not None:
         con.execute("DELETE FROM used_sig WHERE exp < ?", (int(now),))
@@ -139,7 +140,7 @@ def send(cfg_notify: dict, title: str, message: str, priority: int = 3, tags: li
     topic = cfg_notify.get("topic")
     acts = [a for a in (actions or []) if a][:3]  # ntfy : 3 boutons max
     if not topic:
-        log.info("[notif non envoyée, pas de topic] %s : %s %s", title, message, [a["label"] for a in acts])
+        log.info("[notif non envoyée, pas de sujet ntfy] %s", title)   # le texte peut citer des lieux
         return False
     client = client or httpx.Client(timeout=15)
     headers = {}
@@ -227,6 +228,9 @@ def pending(con, prefix: str = "") -> list[dict]:
         (_like(prefix),))]
 
 
+RETRY_MINUTES = 30
+
+
 def send_due(con, cfg_notify: dict, now: datetime | None = None, click: str | None = None,
              check=None) -> list[str]:
     """Envoie les rappels échus. `check(condition, rappel) -> bool` : False abandonne le rappel."""
@@ -245,8 +249,19 @@ def send_due(con, cfg_notify: dict, now: datetime | None = None, click: str | No
                 continue
             if isinstance(res, dict):  # message rafraîchi (le % a pu changer depuis la programmation)
                 title, body = res.get("title", title), res.get("body", body)
-        send(cfg_notify, title, body, r["priority"], json.loads(r["tags"] or "[]"), click,
-             json.loads(r["actions"] or "[]"))
+        ok = send(cfg_notify, title, body, r["priority"], json.loads(r["tags"] or "[]"), click,
+                  json.loads(r["actions"] or "[]"))
+        if not ok and cfg_notify.get("topic"):
+            # ntfy injoignable un instant : le rappel attend le tour suivant (avant : marqué envoyé et perdu, alors
+            # que c'est souvent « Débranche avant 8 h », 16/12/2026) ; abandonné après 30 min de retard
+            try:
+                late = now - datetime.fromisoformat(r["due_ts"])
+            except (TypeError, ValueError):
+                late = timedelta(hours=1)
+            if late > timedelta(minutes=RETRY_MINUTES):
+                con.execute("UPDATE reminder SET cancelled=1 WHERE key=?", (r["key"],))
+                log.warning("rappel abandonné après %d min sans pouvoir l'envoyer : %s", RETRY_MINUTES, title)
+            continue
         con.execute("UPDATE reminder SET sent_ts=? WHERE key=?", (_now(), r["key"]))
         sent.append(r["key"])
     con.commit()

@@ -48,6 +48,9 @@ DEFAULTS = {
                 "away_km": 2, "nearby_km": 1.5},
     "comfort": {
         "enabled": True,
+        # mode auto (clim avant chaque départ du calendrier et des trajets) : éteint tant qu'on ne l'allume pas dans
+        # une appli (revue d'usage du 16/12/2026 : sinon la voiture chauffe avant chaque rendez-vous, sans prévenir)
+        "auto": False,
         "target_temp_c": 21,
         "heat_below_c": 12,
         "cool_above_c": 26,

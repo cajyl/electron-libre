@@ -26,6 +26,7 @@ class AgendaTrip:
     all_day: bool = False
     base_uid: str = ""          # identifiant de l'événement chez Google : stable quand tu déplaces les dates
     has_location: bool = True   # lieu renseigné dans l'événement (sinon deviné d'après le titre)
+    invited: bool = False       # l'événement a des invités (ATTENDEE) : peut venir d'un inconnu
 
     @property
     def stay(self) -> bool:
@@ -71,6 +72,8 @@ def upcoming_trips(ical_url: str, horizon_h: float, ignore_keywords: list[str], 
     end = now + timedelta(hours=horizon_h)
     out = []
     for ev in recurring_ical_events.of(cal).between(now, end):
+        if str(ev.get("STATUS") or "").upper() == "CANCELLED":
+            continue   # événement annulé : plus un trajet
         summary = str(ev.get("SUMMARY") or "").strip()
         loc = str(ev.get("LOCATION") or "").strip()
         if dedicated:
@@ -92,7 +95,8 @@ def upcoming_trips(ical_url: str, horizon_h: float, ignore_keywords: list[str], 
             end = end.replace(tzinfo=ZoneInfo(tz))
         uid = f"{ev.get('UID')}@{start.isoformat()}"
         out.append(AgendaTrip(uid, str(ev.get("SUMMARY") or "Événement"), start, loc, end, all_day,
-                              str(ev.get("UID") or uid), bool(str(ev.get("LOCATION") or "").strip())))
+                              str(ev.get("UID") or uid), bool(str(ev.get("LOCATION") or "").strip()),
+                              ev.get("ATTENDEE") is not None))
     out.sort(key=lambda t: t.start)
     return out
 

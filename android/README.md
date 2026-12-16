@@ -1,5 +1,11 @@
 # Électron libre dans la voiture (Android Automotive)
 
+> **Expérimentale** : essayée dans l'émulateur Android Automotive seulement, jamais dans une vraie voiture. Il lui
+> faut aussi une adresse du serveur joignable hors de Tailscale, en HTTPS.
+>
+> **Un APK construit avec `electron.key` contient ta clé : ne le donne à personne, ne l'envoie pas sur Google Play.**
+> Qui a l'APK peut lire ta voiture et la commander (clim, klaxon, limite de charge).
+
 Appli de la catégorie **recharge** de la Car App Library 1.7.0 : elle s'affiche dans l'hôte de gabarits de Google
 de l'écran openR link, lit la voiture en direct et parle au serveur par l'API v1 (`docs/API.md`). Rien n'est
 calculé dans la voiture.
@@ -38,24 +44,30 @@ electron.key=el_la-clé-affichée
 
 La clé est inscrite dans l'appli compilée : qui mettrait la main sur l'APK l'aurait. C'est pourquoi c'est une clé
 d'appareil : elle ne peut ni relier ni retirer d'autres appareils, et se retire d'un geste (Plus › Appareils, ou
-`chargeplan unpair`). Sans ce fichier : `http://10.0.2.2:8080`, le serveur de développement vu depuis l'émulateur,
-en mode « cette machine sans clé » (`api.local_without_key` et `api.local_names: [10.0.2.2]` dans `config.yaml`).
-Le texte en clair n'est permis que vers `10.0.2.2` et `localhost`. **La voiture n'est pas sur Tailscale** : il lui
-faut une adresse joignable de l'extérieur, en HTTPS.
+`docker compose exec chargeplan chargeplan unpair <numéro>`, le numéro étant donné par
+`docker compose exec chargeplan chargeplan devices`). Elle commande pourtant la voiture : garde l'APK pour toi. Sans
+ce fichier : `http://10.0.2.2:8080`, le serveur de développement vu depuis l'émulateur, en mode « cette machine sans
+clé » (`api.local_without_key` et `api.local_names: [10.0.2.2]` dans `config.yaml`). Le texte en clair n'est permis
+que vers `10.0.2.2` et `localhost`. **La voiture n'est pas sur Tailscale** : il lui faut une adresse joignable de
+l'extérieur, en HTTPS.
 
 ## Construire et essayer
 
 ```bash
 cd android
-export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home   # JDK 21 de Homebrew, sur un Mac
 ./gradlew :automotive:assembleDebug
 ~/Library/Android/sdk/emulator/emulator -avd Electron_Voiture -no-boot-anim -no-snapshot-save -no-audio &
 adb install -r automotive/build/outputs/apk/debug/automotive-debug.apk
 adb shell am start -n com.cajyl.electronlibre/androidx.car.app.activity.CarAppActivity
 ```
 
-Il faut le JDK 21, le SDK Android et une image d'émulateur Android Automotive (Android Studio). Le serveur
-de développement doit tourner (`chargeplan serve --no-jobs`).
+Il faut le JDK 21, le SDK Android et une image d'émulateur Android Automotive (Android Studio). Le `JAVA_HOME`
+ci-dessus est celui d'un Mac avec Homebrew (`brew install openjdk@21`) : ailleurs, celui de ton JDK 21 (sur Linux,
+souvent `/usr/lib/jvm/java-21-openjdk-amd64`). Les chemins de l'émulateur sont ceux du SDK installé par Android
+Studio sur un Mac ; `Electron_Voiture` est le nom donné à l'appareil virtuel Android Automotive créé dans Android
+Studio. Le serveur de développement doit tourner, depuis les sources et hors Docker (`pip install -e .`, puis
+`chargeplan serve --no-jobs`).
 
 ## Appris en l'essayant (mesuré le 7/12/2026 dans l'émulateur Android Automotive 14)
 

@@ -18,6 +18,10 @@ from . import db
 from .vehicle import CHARGE_ENDED, VehicleState, latest_state
 
 CENTER = (45.1885, 5.7245)        # Grenoble : un lieu d'exemple quelconque
+# sa maison, quand config.yaml n'en règle aucune (revue d'usage du 16/12/2026) : elle dort devant chez elle, et
+# rien ne s'affiche « à 483 km » d'une adresse d'exemple
+HOME = CENTER
+HOME_LABEL = "Grenoble (maison de la voiture de démonstration)"
 MODEL_CODE = "R5E1VE"              # Renault 5 E-Tech (table de renault-api) : le profil automatique le reconnaît
 MODEL = "Renault 5 E-Tech (démo)"
 USABLE_KWH = 52.0

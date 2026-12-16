@@ -8,15 +8,16 @@ import Foundation
 
 struct BatteryIntent: AppIntent {
     static let title: LocalizedStringResource = "Batterie de la voiture"
-    static let description = IntentDescription("Le % de la batterie, l'autonomie, et ce qui compte maintenant.")
+    static let description = IntentDescription("Le % de la batterie et l'autonomie.")
 
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
         let g = try await API().glance()
         let soc = Int((g.car.soc ?? 0).rounded())
         var first = "\(soc) %"
         if let r = g.car.range_km { first += ", \(Fmt.num(r)) km d'autonomie" }
-        let line = g.drive?.line ?? g.brief.title
-        return .result(value: soc, dialog: IntentDialog(stringLiteral: "\(first). \(line)"))
+        // seulement le % et l'autonomie : Siri répond iPhone verrouillé, et la ligne du trajet ou le mot du jour
+        // peuvent nommer un lieu (revue de sécurité du 16/12/2026)
+        return .result(value: soc, dialog: IntentDialog(stringLiteral: "\(first)."))
     }
 }
 

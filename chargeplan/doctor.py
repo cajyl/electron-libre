@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 from . import agenda, db, irve, notify
 from .energy import fr
-from .vehicle import RenaultProvider, store_state
+from .security import safe
+from .vehicle import RenaultProvider, commande, store_state
 
 OK, WARN, FAIL = "ok", "attention", "erreur"
 
@@ -59,7 +60,8 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     n = svc.con.execute("SELECT COUNT(*) FROM station").fetchone()[0]
     last_run = svc.con.execute("SELECT MAX(import_run) FROM station").fetchone()[0]
     if n < 1000:
-        add(FAIL, "base IRVE", f"{n} stations : lance `chargeplan import all`")
+        add(FAIL, "base IRVE", f"{n} stations : le serveur la télécharge seul (nouvel essai toutes les 10 min), ou "
+                               f"lance {commande('import all')}")
     else:
         age = _age(last_run)
         add(OK if age and age < timedelta(days=3) else WARN, "base IRVE",
@@ -73,10 +75,10 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
         add(OK if "statique" in src and "dynamique" in src else FAIL, "sources data.gouv.fr",
             ", ".join(sorted(src)) or "aucune ressource reconnue")
     except Exception as e:  # noqa: BLE001
-        add(FAIL, "sources data.gouv.fr", str(e)[:150])
+        add(FAIL, "sources data.gouv.fr", safe(e)[:150])
     mine = svc.con.execute("SELECT COUNT(*) FROM my_tariff").fetchone()[0]
     add(OK if mine else WARN, "tes tarifs", f"{mine} borne(s) avec ton tarif" if mine else
-        "aucun : saisis celui de ta borne habituelle (« Mon tarif » sur la carte, ou `chargeplan tarif`)")
+        f"aucun : saisis celui de ta borne habituelle (« Mon tarif » sur la carte, ou {commande('tarif')})")
 
     # ---- services externes --------------------------------------------------------
     if home:
@@ -86,7 +88,7 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
                 "injoignable, estimation à vol d'oiseau" if rt.approximate else
                 f"{cfg['services']['osrm_url']} répond ({rt.distance_km:.1f} km d'essai)")
         except Exception as e:  # noqa: BLE001
-            add(WARN, "itinéraires (OSRM)", str(e)[:150])
+            add(WARN, "itinéraires (OSRM)", safe(e)[:150])
         t = svc.temp_fn(home.lat, home.lon, datetime.now(svc.tz))
         add(OK if t is not None else WARN, "météo (Open-Meteo)",
             f"{t:.1f} °C à la maison".replace(".", ",") if t is not None else "injoignable, normales de saison")
@@ -97,12 +99,15 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     prov = svc.provider()
     if isinstance(prov, RenaultProvider):
         if not prov.cred_path.exists():
-            add(FAIL, "My Renault", "pas de jeton : lance `chargeplan renault-login` (code par e-mail)")
+            add(FAIL, "My Renault", f"compte pas encore relié : lance {commande('renault-login')} (code par e-mail)")
         else:
             import json
             cred = json.loads(prov.cred_path.read_text())
             add(OK, "My Renault", f"jeton du {cred.get('login_ts', '?')[:10]}, {cred.get('model') or '?'} "
                                   f"({cred.get('model_code') or 'code modèle inconnu'})")
+            h = svc.health()
+            if h["vehicle"] != "ok":
+                add(FAIL if h["vehicle"] == "auth" else WARN, "relevés de la voiture", h["text"])
             if poll:
                 try:
                     st = asyncio.run(prov.fetch())
@@ -125,9 +130,12 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
                             {"ok": "documentée pour ce modèle", "refusé": "refusée par l'API pour ce modèle"}.get(
                                 stt, "non documentée pour ce modèle : peut marcher ou non, pas de bouton"))
                 except Exception as e:  # noqa: BLE001
-                    add(FAIL, "relevé", str(e)[:200])
+                    add(FAIL, "relevé", safe(e)[:200])
+    elif getattr(prov, "demo", False):
+        add(WARN, "voiture", "voiture de démonstration (vehicle.provider: demo) : pour la tienne, mets "
+                             f"vehicle.provider: renault, puis lance {commande('renault-login')}")
     else:
-        add(WARN, "voiture", "fournisseur manuel : saisis le % avec `chargeplan set-soc`")
+        add(WARN, "voiture", f"fournisseur manuel : saisis le % dans l'appli ou avec {commande('set-soc')}")
     st = svc.soc_now()[1]
     if st:
         age = _age(st.ts)
@@ -141,7 +149,7 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
             trips = agenda.upcoming_trips(a["ical_url"], 7 * 24, a["ignore_keywords"], cfg["timezone"])
             add(OK, "agenda", f"lisible, {len(trips)} événement(s) avec un lieu dans les 7 jours")
         except Exception as e:  # noqa: BLE001
-            add(FAIL, "agenda", f"illisible : {str(e)[:150]}")
+            add(FAIL, "agenda", f"illisible : {safe(e)[:150]}")
     else:
         add(WARN, "agenda", "pas d'adresse iCal (CHARGEPLAN_ICAL_URL) : seuls les trajets déclarés comptent")
     n_cfg = cfg["notify"]
@@ -176,10 +184,11 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     api = cfg["api"]
     from . import security
     has_key = api.get("token") or (cfg.data_dir / security.TOKEN_FILE).exists()
-    add(OK if has_key else WARN, "clé de l'API", "définie (`chargeplan key` l'affiche)" if has_key else
+    add(OK if has_key else WARN, "clé de l'API", f"définie ({commande('key')} l'affiche)" if has_key else
         "aucune : créée au premier lancement du serveur, sauf en mode « cette machine sans clé »")
     add(OK if api.get("public_url") else WARN, "adresse publique", (api.get("public_url") or "").split("?")[0] or
-        "api.public_url vide : les boutons des notifications ne marcheront pas")
+        "api.public_url vide : ouvre l'appli web par son adresse https, le serveur la retiendra ; sinon les boutons "
+        "des notifications ne marcheront pas")
     from . import backup
     age = backup.last_age_hours(svc)
     add(OK if age is not None and age < 36 else WARN, "sauvegarde de la base",

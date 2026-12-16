@@ -482,8 +482,9 @@ def test_api_v1_contrat_des_applis(svc):  # noqa: F811
         assert c.post("/api/v1/notifications", headers=H, json={"inconnue": True}).status_code == 400
         # l'appli web : la liste de « Mes tarifs »
         assert c.get("/api/my-tariffs", headers=H).status_code == 200
-        # décrite dans le schéma OpenAPI
-        paths = c.get("/openapi.json").json()["paths"]
+        # décrite dans le schéma OpenAPI (servi seulement avec api.docs, 16/12/2026 ; ici lu directement)
+        assert c.get("/openapi.json").status_code == 404
+        paths = c.app.openapi()["paths"]
         assert {"/api/v1/glance", "/api/v1/vehicle/readings", "/api/v1/charge/limit", "/api/v1/chargers/near",
                 "/api/v1/trips", "/api/v1/month", "/api/v1/notifications"} <= set(paths)
     finally:
@@ -543,7 +544,9 @@ def test_clim_avant_les_departs(svc):  # noqa: F811
         c = TestClient(create_app(svc, with_jobs=False))
         H = {"Authorization": "Bearer jeton.de.test.assez.long.pour.les.tests"}
         p = c.get("/api/v1/climate", headers=H).json()
-        assert p["auto"] is True and p["available"] and p["heat_below_c"] == 12
+        # mode auto éteint tant qu'on ne l'allume pas (16/12/2026), puis allumé depuis l'appli
+        assert p["auto"] is False and p["available"] and p["heat_below_c"] == 12
+        assert c.post("/api/v1/climate/auto", headers=H, json={"on": True}).json()["auto"] is True
         # un départ noté : 2 °C dehors (temp_fn des tests), donc lancement 20 min avant, à la température choisie
         r = c.post("/api/v1/climate/departure", headers=H, json={"at": "08:10", "temperature": 20}).json()
         assert r["ok"] and "pour ton départ de 8 h 10" in r["detail"] and "20 °C" in r["detail"]

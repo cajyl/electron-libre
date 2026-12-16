@@ -71,13 +71,26 @@ enum Server {
         guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
         var q = query(group: accessGroup)
         q[kSecValueData as String] = Data(v.utf8)
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock  // lisible par les widgets écran verrouillé
+        // lisible par les widgets écran verrouillé, mais jamais recopiée par une sauvegarde vers un autre iPhone (16/12/2026)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         if SecItemAdd(q as CFDictionary, nil) != errSecSuccess {
             var local = query(group: nil)  // sans groupe partagé (signature locale) : l'appli seule
             local[kSecValueData as String] = Data(v.utf8)
-            local[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            local[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             SecItemAdd(local as CFDictionary, nil)
         }
+    }
+
+    /// Une clé rangée avant le 16/12/2026 suivait les sauvegardes chiffrées vers un autre iPhone : elle reste où elle
+    /// est (pas d'effacement), seule son accessibilité change, une fois.
+    static func keepKeyOnThisDevice() {
+        let flag = "keyThisDeviceOnly"
+        guard !shared.bool(forKey: flag) else { return }
+        for g in [accessGroup, nil] {
+            let attrs = [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+            SecItemUpdate(query(group: g) as CFDictionary, attrs as CFDictionary)
+        }
+        shared.set(true, forKey: flag)
     }
 
     // ---- dernier résumé reçu, pour que les widgets affichent quelque chose tout de suite

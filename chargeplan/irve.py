@@ -176,6 +176,11 @@ def _kw(v) -> float | None:
     return x
 
 
+def _cap(v, n: int):
+    """Un texte de la base nationale coupé à n caractères (les autres valeurs passent telles quelles)."""
+    return v[:n] if isinstance(v, str) else v
+
+
 def normalize_static_row(row: dict) -> dict | None:
     v3 = "station_latitude" in row
     if v3:
@@ -219,13 +224,15 @@ def normalize_static_row(row: dict) -> dict | None:
         id_station = f"LOC:{round(lat, 4)}:{round(lon, 4)}:{name[:20]}"
     if not id_pdc or id_pdc.lower() in ("non concerné", "non concerne"):
         id_pdc = f"{id_station}#{row.get('id_pdc_local') or ''}#{power}#{t2}{ccs}"
+    # textes bornés (revue de sécurité du 16/12/2026) : la base nationale n'en limite aucun, et un texte de plusieurs
+    # milliers de caractères faisait tourner les expressions régulières des prix et des adresses plus d'une minute
     return {
-        "id_station": id_station,
-        "id_pdc": id_pdc,
-        "name": name,
-        "address": (row.get("adresse_station") or "").strip(),
-        "operator": (row.get("nom_operateur") or "").strip(),
-        "enseigne": (row.get("nom_enseigne") or "").strip(),
+        "id_station": id_station[:100],
+        "id_pdc": id_pdc[:120],
+        "name": name[:200],
+        "address": (row.get("adresse_station") or "").strip()[:300],
+        "operator": (row.get("nom_operateur") or "").strip()[:120],
+        "enseigne": (row.get("nom_enseigne") or "").strip()[:120],
         "lat": lat,
         "lon": lon,
         "power_kw": power or 0.0,
@@ -236,11 +243,11 @@ def normalize_static_row(row: dict) -> dict | None:
         "chademo": bool(chademo),
         "ef": bool(ef),
         "cable_t2": _b(row.get("cable_t2_attache")),
-        "access": row.get("condition_acces"),
-        "hours": row.get("horaires"),
+        "access": _cap(row.get("condition_acces"), 200),
+        "hours": _cap(row.get("horaires"), 300),
         "payment_cb": _b(row.get("paiement_cb")),
         "free": _b(row.get("gratuit")),
-        "tariff_text": (tariff_text or "").strip() or None,
+        "tariff_text": (tariff_text or "").strip()[:300] or None,
         "tarif_ids": tarif_ids,
         "updated": updated,
         "commissioned": row.get("date_mise_en_service"),
@@ -495,25 +502,51 @@ def cached_sources(datasets: list[str] | None = None, max_age_s: float = 6 * 360
     return dict(_SOURCES["urls"])
 
 
-def refresh(con: sqlite3.Connection, data_dir: Path, kinds=("statique", "dynamique", "tarifs"),
-            urls: dict | None = None, datasets: list[str] | None = None) -> dict:
+def fetch(data_dir: Path, kinds=("statique", "dynamique", "tarifs"), urls: dict | None = None,
+          datasets: list[str] | None = None) -> dict:
+    """Résout les sources et télécharge les fichiers, sans toucher à la base : appelable dans un fil à part
+    (revue d'usage du 16/12/2026 : 130 Mo téléchargés dans la boucle principale, serveur muet 30 s).
+
+    Rend {type: {"path": fichier, "loader": import à faire}} ou {type: {"error": texte}} ; `load` fait les imports."""
     urls = {**(cached_sources(datasets) if not urls or any(k not in urls for k in kinds) else {}),
             **(urls or {})}
-    report = {}
+    out: dict = {}
     for kind in kinds:
-        url = urls.get(kind)
-        fn = {"statique": import_static, "dynamique": import_dynamic, "tarifs": import_tariffs}[kind]
+        url, loader = urls.get(kind), kind
         if not url and kind == "tarifs":
             # pas de fichier tarifs dans le jeu du PAN (schéma 2.3.1) : les tarifs viennent du jeu QualiCharge
-            url, fn = urls.get("qualicharge") or qualicharge_url(), import_qualicharge_tariffs
+            url, loader = urls.get("qualicharge") or qualicharge_url(), "qualicharge"
         if not url:
-            report[kind] = "source introuvable"
+            out[kind] = {"error": "source introuvable"}
             continue
-        dest = data_dir / f"irve_{kind}.csv"
+        dest = Path(data_dir) / f"irve_{kind}.csv"
         try:
             download(url, dest)
-            report[kind] = fn(con, dest)
+            out[kind] = {"path": dest, "loader": loader}
+        except Exception as e:  # noqa: BLE001
+            log.warning("téléchargement %s : %s", kind, e)
+            out[kind] = {"error": f"erreur : {e}"}
+    return out
+
+
+def load(con: sqlite3.Connection, fetched: dict) -> dict:
+    """Importe ce que `fetch` a téléchargé (dans le fil de la base). Rend le compte rendu de chaque type."""
+    loaders = {"statique": import_static, "dynamique": import_dynamic, "tarifs": import_tariffs,
+               "qualicharge": import_qualicharge_tariffs}
+    report = {}
+    for kind, f in fetched.items():
+        if "error" in f:
+            report[kind] = f["error"]
+            continue
+        try:
+            report[kind] = loaders[f["loader"]](con, f["path"])
         except Exception as e:  # noqa: BLE001
             log.exception("import %s", kind)
             report[kind] = f"erreur : {e}"
     return report
+
+
+def refresh(con: sqlite3.Connection, data_dir: Path, kinds=("statique", "dynamique", "tarifs"),
+            urls: dict | None = None, datasets: list[str] | None = None) -> dict:
+    """Téléchargement puis import, d'un bloc (ligne de commande, tests)."""
+    return load(con, fetch(data_dir, kinds, urls, datasets))

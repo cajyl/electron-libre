@@ -6,6 +6,8 @@ des règles simples. Voir SECURITY.md.
 
 from __future__ import annotations
 
+import re
+
 import ipaddress
 import logging
 import os
@@ -238,11 +240,20 @@ class FailedAuth:
             self.fails.popitem(last=False)
 
 
+CSP = ("default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; "
+       "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+       "img-src 'self' data: blob: https://tile.openstreetmap.org https://cdnjs.cloudflare.com; "
+       "connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; "
+       "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+CSP_DOCS = "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"   # pages de FastAPI (/docs, autre CDN)
+
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    # aucun script en ligne ni venu d'ailleurs que du serveur et de Leaflet (revue de sécurité du 16/12/2026) : la clé
+    # du navigateur vit dans localStorage, un seul oubli d'échappement ne doit pas suffire à la voler
+    "Content-Security-Policy": CSP,
     "Permissions-Policy": "camera=(), microphone=(), payment=()",
 }
 
@@ -303,3 +314,58 @@ class Cooldown:
             return int(left) + 1
         self.last[what] = now
         return 0
+
+
+_URL = re.compile(r"https?://\S+")
+
+
+def safe(e: object) -> str:
+    """Un message d'erreur sans les adresses appelées : elles portent la position de la voiture (météo, itinéraire),
+    l'identifiant du compte Renault et le numéro de série de la voiture (revue de sécurité du 16/12/2026)."""
+    return _URL.sub("<adresse>", str(e))[:300]
+
+
+def browser_origin(origin: str | None, request) -> str | None:
+    """L'adresse par laquelle le navigateur voit ce serveur (`location.origin`), si elle est crédible : http ou https,
+    et le même nom que celui de la requête (`Host`, ou `X-Forwarded-Host` derrière un relais). Sert à l'adresse du QR
+    code quand `api.public_url` n'est pas réglé : derrière Docker, le serveur ne sait pas qu'on l'appelle en https."""
+    if not origin or len(origin) > 200:
+        return None
+    try:
+        u = urlsplit(origin)
+        port = u.port
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not u.hostname or u.path not in ("", "/") or u.query or u.username:
+        return None
+    seen = set()
+    for h in (request.headers.get("host"), request.headers.get("x-forwarded-host")):
+        if h:
+            try:
+                seen.add((urlsplit("//" + h.split(",")[0].strip()).hostname or "").lower())
+            except ValueError:
+                pass
+    if u.hostname.lower() not in seen:
+        return None
+    return f"{u.scheme}://{u.hostname.lower()}" + (f":{port}" if port else "")
+
+
+def address_warning(server: str) -> str | None:
+    """Ce que l'iPhone fera de l'adresse du QR code : il n'accepte que le https, sauf sur la machine et Tailscale."""
+    try:
+        u = urlsplit(server)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        return None
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return ("Cette adresse ne marche que sur cette machine : ouvre cette page par l'adresse que l'iPhone peut "
+                "joindre (celle de Tailscale, en https).")
+    if u.scheme == "https":
+        return None
+    try:
+        if ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10"):
+            return None   # adresse Tailscale : acceptée en http
+    except ValueError:
+        pass
+    return ("L'iPhone refusera cette adresse (pas de https). Ouvre cette page par l'adresse https de ton serveur "
+            "(tailscale serve), ou écris-la dans api.public_url.")

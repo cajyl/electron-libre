@@ -116,6 +116,15 @@ struct Glance: Codable, Equatable {
         var source: String?
     }
 
+    /// La voiture est-elle relevée (serveur du 16/12/2026) ? Sinon, quoi faire : compte Renault à relier ou à
+    /// reconnecter, Renault en panne ou qui limite les demandes.
+    struct Health: Codable, Equatable {
+        var vehicle: String
+        var text: String?
+        var checked_min: Int?
+        var needsAttention: Bool { vehicle != "ok" && text != nil }
+    }
+
     var v: Int
     var updated_at: String
     var name: String
@@ -127,6 +136,7 @@ struct Glance: Codable, Equatable {
     var favorite: Favorite?
     var weather: Weather?
     var drive: Drive? = nil
+    var health: Health? = nil
 
     /// L'âge du relevé maintenant, en minutes : celui donné par le serveur, plus le temps écoulé depuis sa réponse.
     /// Un résumé gardé (serveur injoignable, widget) ne prétend plus dater d'il y a 5 min une heure plus tard (10/12/2026).

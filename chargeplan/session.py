@@ -191,6 +191,14 @@ def start_session(svc, st: VehicleState, now: datetime) -> dict:
     return open_session(con)
 
 
+def end_priority(svc, adv: dict, now: datetime) -> int:
+    """Priorité des messages de fin de charge : 4 le jour ; entre 22 h et 7 h, 2 (sans sonnerie) quand rien ne presse,
+    c'est-à-dire sans heure limite de débranchement (revue d'usage du 16/12/2026 : « 80 % atteints » à 3 h du matin
+    pour une charge de nuit)."""
+    h = now.astimezone(svc.tz).hour
+    return 2 if (h >= 22 or h < 7) and not adv.get("unplug_by") else 4
+
+
 def update_session(svc, sess: dict, st: VehicleState, now: datetime) -> None:
     con, n = svc.con, svc.cfg["notify"]
     sid = sess["id"]
@@ -206,7 +214,8 @@ def update_session(svc, sess: dict, st: VehicleState, now: datetime) -> None:
             from .nudges import unplug_actions
             dl = adv.get("unplug_by")
             notify.send(n, f"{sess['target_soc']:.0f} % atteints", f"{name} : tu peux débrancher"
-                        + (f" (avant {datetime.fromisoformat(dl):%H:%M})." if dl else "."), 4, ["white_check_mark"],
+                        + (f" (avant {datetime.fromisoformat(dl):%H:%M})." if dl else "."), end_priority(svc, adv, now),
+                        ["white_check_mark"],
                         None, unplug_actions(svc, sid), kind="fin_charge")
         con.execute("UPDATE charge_session SET target_notified=1 WHERE id=?", (sid,))
         con.commit()
@@ -214,8 +223,8 @@ def update_session(svc, sess: dict, st: VehicleState, now: datetime) -> None:
         already = sess["target_notified"] or (st.soc is not None and st.soc >= (sess["target_soc"] or 101) - 0.5)
         if not already or (st.soc or 0) >= 99.5:
             idle = "" if not adv.get("unplug_by") else f" Attention : {adv.get('unplug_reason')}."
-            notify.send(n, f"Charge terminée ({st.soc:.0f} %)", f"{name} : la voiture ne charge plus.{idle}", 4,
-                        ["battery"], kind="fin_charge")
+            notify.send(n, f"Charge terminée ({st.soc:.0f} %)", f"{name} : la voiture ne charge plus.{idle}",
+                        end_priority(svc, adv, now), ["battery"], kind="fin_charge")
         con.execute("UPDATE charge_session SET full_notified=1, target_notified=1 WHERE id=?", (sid,))
         con.commit()
     if st.charge_state == -1.0 and notify.once(con, f"sess{sid}:error"):

@@ -1,10 +1,13 @@
+# Avant le premier `docker compose up -d --build`, dans ce dossier (voir le README, Démarrage rapide) :
+#   mkdir -m 700 data      (sinon Docker crée data au nom de root et le serveur ne peut pas y écrire)
+#   printf 'PUID=%s\nPGID=%s\n' "$(id -u)" "$(id -g)" > .env && chmod 600 .env
 services:
   chargeplan:
     build: .
     container_name: chargeplan
     restart: unless-stopped
-    # Sur un Synology, ./data appartient à ton utilisateur DSM (souvent 1026:100) : sans ces deux
-    # valeurs, SQLite ne peut pas écrire. Mets PUID et PGID dans un fichier .env (commande `id` en SSH).
+    # Le serveur tourne sous ton utilisateur : PUID et PGID dans .env (commande `id`). Sans eux, 1000:1000 ; sur un
+    # Synology, ./data appartient à ton utilisateur DSM (souvent 1026:100) et SQLite ne pourrait pas écrire.
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       # Cette machine seulement : on y accède par Tailscale (`tailscale serve --bg 8080`, voir le README) ou par un
@@ -16,10 +19,14 @@ services:
       - ./data:/data
       - ./config.yaml:/config/config.yaml:ro
       - ./profiles:/app/profiles:ro
-    # Secrets dans le fichier .env (jamais versionné), à côté de ce fichier :
-    #   CHARGEPLAN_ICAL_URL=https://calendar.google.com/calendar/ical/.../basic.ics
-    #   CHARGEPLAN_NTFY_TOPIC=un-nom-long-et-imprevisible
-    #   CHARGEPLAN_API_TOKEN=...   (facultatif : sinon une clé est créée dans data/api_token, `chargeplan key`)
+      # - ./mes_prix.yaml:/config/mes_prix.yaml:ro   # tes tarifs par fichier (sinon « Mon tarif » dans l'appli)
+    # Secrets dans le fichier .env (jamais versionné, droits 600), à côté de ce fichier :
+    #   CHARGEPLAN_NTFY_TOPIC=el-un-nom-long-et-imprevisible   (`openssl rand -hex 16` ; sans lui, aucune notification)
+    #   CHARGEPLAN_NTFY_TOKEN=...   (seulement pour ton propre ntfy, s'il est fermé)
+    #   CHARGEPLAN_ICAL_URL=https://calendar.google.com/calendar/ical/.../basic.ics   (adresse secrète du calendrier)
+    #   CHARGEPLAN_API_TOKEN=...   (facultatif : sinon une clé est créée dans data/api_token ; pour l'afficher :
+    #                               docker compose exec chargeplan chargeplan key)
+    # Après une modification de .env : `docker compose up -d`.
     environment:
       TZ: Europe/Paris
       CHARGEPLAN_ICAL_URL: ${CHARGEPLAN_ICAL_URL:-}
@@ -33,23 +40,23 @@ services:
       retries: 3
 
   # --- Optionnel : itinéraires auto-hébergés (OSRM, carte de France) ---------------
-  # Préparation une fois (voir README, ~30 min et ~8 Go de RAM pour la France) puis :
+  # Préparation une fois, dans ./osrm (voir le README, section Itinéraires), puis décommenter :
   # osrm:
   #   image: ghcr.io/project-osrm/osrm-backend:latest
   #   restart: unless-stopped
   #   command: osrm-routed --algorithm mld /osrm/france-latest.osrm
   #   volumes:
   #     - ./osrm:/osrm
-  #   ports:
-  #     - "5000:5000"
+  #   # aucun port à publier : le serveur le joint par le réseau de Docker
   # puis dans config.yaml : services.osrm_url: http://osrm:5000
 
-  # --- Optionnel : notifications auto-hébergées ------------------------------------
+  # --- Optionnel : notifications auto-hébergées (voir le README, section Notifications) --------
   # ntfy:
   #   image: binwiederhier/ntfy
   #   command: serve
   #   restart: unless-stopped
   #   ports:
-  #     - "8090:80"
+  #     - "127.0.0.1:8090:80"   # cette machine seulement ; le téléphone le joint par `tailscale serve --bg --https=8443 8090`
   #   volumes:
   #     - ./ntfy:/var/lib/ntfy
+  # puis dans config.yaml : notify.ntfy_url: http://ntfy

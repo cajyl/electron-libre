@@ -93,7 +93,9 @@ _IDLE = re.compile(r"apr[eè]s|stationnement|occupation|au-del[aà]|fin de (?:la
 
 
 def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimplePrice:
-    raw = (text or "").strip()
+    # borné : un texte de plusieurs milliers de caractères (« frais » suivi d'espaces) faisait tourner les motifs plus
+    # d'une minute et gelait le serveur (revue de sécurité du 16/12/2026)
+    raw = re.sub(r"\s+", " ", (text or "").strip())[:300]
     if gratuit is True:
         return SimplePrice(energy_eur_kwh=0.0, free=True, source="irve_v2", confidence=0.6, raw=raw)
     if not raw:
@@ -178,6 +180,7 @@ _STRUCT_COMP = [
 
 
 def parse_structured(text: str | None) -> "Tariff | None":
+    text = (text or "")[:400]   # borné, comme parse_tarification
     if not text or not _STRUCT_HINT.search(text):
         return None
     part = text.split(" | ")[0]  # plusieurs tarifs accolés : le premier

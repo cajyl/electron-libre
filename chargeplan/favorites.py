@@ -157,4 +157,17 @@ def refresh_if_stale(svc, now: datetime | None = None) -> bool:
     return True
 
 
-__all__ = ["ranks", "set_rank", "items", "refresh_if_stale", "point_state", "RADIUS_KM"]
+async def refresh_if_stale_async(svc, now: datetime | None = None) -> bool:
+    """La même, pour l'API : le téléchargement (10 Mo) se fait hors de la boucle principale (16/12/2026)."""
+    now = now or datetime.now(timezone.utc)
+    if not ranks(svc.con):
+        return False
+    age = dyn_age_min(svc.con, now)
+    if age is not None and age <= STALE_MIN:
+        return False
+    await svc.refresh_chargers_async(("dynamique",))
+    db.set_meta(svc.con, "favorites:last_refresh", now.isoformat(timespec="seconds"))
+    return True
+
+
+__all__ = ["ranks", "set_rank", "items", "refresh_if_stale", "refresh_if_stale_async", "point_state", "RADIUS_KM"]

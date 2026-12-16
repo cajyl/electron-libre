@@ -1,25 +1,27 @@
-# Copie ce fichier en config.yaml et adapte-le.
-# Les secrets peuvent aussi passer par variables d'environnement :
+# Copie ce fichier en config.yaml et adapte-le : seule l'adresse de la maison (home.address) est obligatoire.
+# Les secrets passent de préférence par le fichier .env, à côté de docker-compose.yml (jamais versionné) :
 # CHARGEPLAN_ICAL_URL, CHARGEPLAN_NTFY_TOPIC, CHARGEPLAN_NTFY_TOKEN, CHARGEPLAN_API_TOKEN
+# Après une modification : `docker compose restart` (ou `docker compose up -d` si tu as changé .env).
 
-data_dir: /data            # base SQLite, jeton Renault, fichiers IRVE téléchargés
+data_dir: /data            # base SQLite, jeton Renault, sauvegardes ; /data dans le conteneur, ./data hors Docker
 timezone: Europe/Paris
 
 vehicle:
   profile: auto            # d'après le modèle (chez Renault) et la batterie (historique des charges) ; ou un fichier de profiles/
   provider: renault         # renault | manual (saisie du % à la main) | demo (voiture fictive, pour essayer)
-  # Puissance AC maximale de ta voiture (chargeur embarqué). Scénic : 7,4 kW de série avant juin 2025, 11 kW
-  # ensuite, 22 kW en option. Attention : une charge à 22 kW dans l'historique peut venir d'une petite borne DC.
-  ac_effective_kw: 7.4
+  # null : la puissance AC du profil de ta voiture. À régler seulement si elle charge moins vite que son profil
+  # (ex. Scénic avec le chargeur embarqué de 7,4 kW : 7.4). Attention : une charge à 22 kW dans l'historique peut
+  # venir d'une petite borne DC.
+  ac_effective_kw: null
   renault:
     locale: fr_FR
-    vin: null               # null = premier véhicule du compte
+    vin: null               # une voiture par serveur ; null : `renault-login` demande laquelle si le compte en a plusieurs
   poll_minutes: 30          # relevé normal
   poll_minutes_charging: 10 # relevé quand la voiture est branchée (détection de charge bloquée)
   poll_minutes_driving: 5   # voiture éveillée ou « je prends la voiture » (0 : jamais) ; réglable aussi dans les applis
 
 home:
-  address: "1 rue de l'Exemple, 75001 Paris"   # ou lat/lon
+  address: null             # OBLIGATOIRE : "12 rue de la Gare, 38000 Grenoble" (ou lat et lon ci-dessous)
   lat: null
   lon: null
   charger_kw: null          # null tant que tu ne charges pas à la maison : rien d'autre à régler
@@ -39,8 +41,11 @@ charging:
   car_limit: ask            # ask : bouton « Limiter à 80 % » dans la notif | auto | off
   need_horizon_h: 36        # trajets pris en compte pour l'objectif d'une session
 
-comfort:                    # préchauffage / clim avant chaque départ connu
-  enabled: true
+comfort:                    # préchauffage / clim avant un départ
+  enabled: true             # false : aucune clim programmée, même « je pars à 8 h 10 »
+  auto: false               # mode auto (clim avant chaque départ du calendrier et des trajets) : éteint tant qu'on ne
+                            #   l'allume pas dans une appli ; true l'allume d'office. « Je pars à » marche toujours.
+                            #   Une invitation reçue dans un agenda de tous les jours ne lance jamais la clim.
   target_temp_c: 21
   heat_below_c: 12          # en dessous : chauffage (15 à 30 min avant selon le froid)
   cool_above_c: 26          # au-dessus : clim (10 à 15 min avant)
@@ -73,29 +78,38 @@ planning:
   max_charge_pct: 85
 
 agenda:
-  # Google Agenda > Paramètres de l'agenda > Intégrer l'agenda > "Adresse secrète au format iCal"
+  # Adresse secrète iCal du calendrier (Google Agenda, Paramètres de l'agenda, Intégrer l'agenda, « Adresse secrète
+  # au format iCal ») : mieux dans .env (CHARGEPLAN_ICAL_URL=...), comme tout secret
   ical_url: null
+  dedicated: true           # true : calendrier réservé à la voiture (« Charge Voiture ») : chaque événement est un
+                            #   trajet, même sans lieu. false : ton agenda de tous les jours, seuls les événements avec
+                            #   un lieu comptent et une invitation ne lance jamais la clim.
+  calendar_id: null         # identifiant du calendrier (même page, « ID de l'agenda ») : sert au lien « Ajouter au
+                            #   calendrier » de l'appli web
   ignore_keywords: [visio, zoom, meet.google, teams, http]
 
 notify:
+  # Sans sujet, AUCUNE notification ne part (rappels, heure limite, reconnexion à Renault) : voir le README,
+  # section Notifications. Mets le sujet dans .env (CHARGEPLAN_NTFY_TOPIC=...).
   ntfy_url: https://ntfy.sh # mieux : ton ntfy auto-hébergé (sur ntfy.sh, le contenu des alertes passe chez eux)
-  topic: null               # sans jeton, un nom long et imprévisible (20 caractères au moins), sinon tout le monde le lit
-  token: null
+  topic: null               # sans jeton, un nom long et imprévisible (`openssl rand -hex 16`), sinon tout le monde le lit
+  token: null               # jeton de ton ntfy s'il est fermé (CHARGEPLAN_NTFY_TOKEN dans .env)
   low_soc_pct: 20
 
 # Notifications d'Apple (facultatif) : pastille de l'icône, widgets et activités en direct appli fermée, pour une
-# appli iPhone signée par ta propre équipe Apple. Une clé APNs par environnement (« Sandbox » pour une appli
-# installée depuis Xcode, « Production » pour TestFlight et l'App Store), réservée au topic de ton appli ; le fichier
-# .p8 se pose dans data/ (droits 600), jamais dans ce fichier. Sans clé, rien ne part et l'appli se met à jour seule
-# en arrière-plan quand iOS le permet. Les activités en direct passent par des canaux de diffusion (iOS 18) : le
-# serveur doit pouvoir joindre le port 2196 (bac à sable : 2195) d'Apple pour les créer.
+# appli iPhone signée par ta propre équipe Apple (payante). Une clé APNs par environnement (« Sandbox » pour une
+# appli installée depuis Xcode, « Production » pour TestFlight et l'App Store), réservée au topic de ton appli ; le
+# fichier .p8 se pose dans data/ (droits 600), jamais dans ce fichier. Sans clé, rien ne part et l'appli se met à
+# jour seule en arrière-plan quand iOS le permet. Les alertes écrites passent toujours par ntfy. Les activités en
+# direct passent par des canaux de diffusion (iOS 18) : le serveur doit pouvoir joindre le port 2196 (bac à sable :
+# 2195) d'Apple pour les créer. Voir ios/README.md.
 # apns:
 #   team_id: XXXXXXXXXX
 #   sandbox: {key_id: XXXXXXXXXX}      # fichier data/apns-sandbox.p8
 #   production: {key_id: XXXXXXXXXX}   # fichier data/apns-production.p8
 
 services:
-  osrm_url: https://router.project-osrm.org   # remplace par ton OSRM (voir README)
+  osrm_url: https://router.project-osrm.org   # serveur de démonstration public ; ton OSRM : README, section Itinéraires
   open_meteo_url: https://api.open-meteo.com
   geocoders: null           # null = Géoplateforme IGN puis BAN
 
@@ -109,21 +123,17 @@ irve:
 api:
   host: 0.0.0.0
   port: 8080
-  token: null               # vide : une clé de secours est créée (data/api_token), `chargeplan key` l'affiche
-  public_url: null          # ex. https://<machine>.<tailnet>.ts.net (les boutons des notifs y renvoient, signés)
-  # welcome_minutes: 15     # accueil : le 1er navigateur devient propriétaire, dans ce délai après le démarrage
-                            #   (une seule fois, depuis ton réseau) ; 0 pour le couper
+  token: null               # vide : une clé principale est créée (data/api_token) ; pour l'afficher :
+                            #   docker compose exec chargeplan chargeplan key
+  public_url: null          # vide : apprise toute seule quand tu ouvres l'appli web par son adresse https (Tailscale).
+                            #   À écrire seulement si l'iPhone refuse le QR code : https://<ta-machine>.<ton-tailnet>.ts.net
+                            #   (le QR code et les boutons des notifications y renvoient)
+  # welcome_minutes: 15     # accueil : le 1er navigateur devient propriétaire, dans ce délai après le démarrage,
+                            #   seulement sur un serveur vierge (aucun navigateur ni appareil relié, clé principale
+                            #   jamais servie) et depuis ton réseau ; 0 pour le couper
   # local_without_key: true # poste de développement seulement : pas de clé, l'API ne répond qu'à cette machine
   # local_names: [10.0.2.2] #   (et à l'émulateur Android, qui voit la machine sous ce nom)
-  # docs: true              # pages /docs de l'API (chargées depuis un CDN)
+  # docs: true              # pages /docs et schéma /openapi.json de l'API (les pages chargent leur code d'un CDN)
 
-networks_file: mes_prix.yaml   # tes bornes et leurs vrais tarifs (voir mes_prix.example.yaml)
-
-# Notifications d'Apple (facultatif) : la pastille, les widgets et les activités en direct de l'iPhone suivent la
-# voiture appli fermée. Clé .p8 créée dans le compte développeur Apple (Keys, « Apple Push Notifications service »),
-# posée dans data/apns.p8 (droits 600). Voir chargeplan/apns.py.
-# Une clé par environnement, réservée à ton appli (« Topic Specific ») : data/apns-sandbox.p8 et data/apns-production.p8.
-# apns:
-#   team_id: FGHIJ67890
-#   sandbox: {key_id: ABCDE12345}
-#   production: {key_id: KLMNO12345}
+networks_file: mes_prix.yaml   # tes bornes et leurs vrais tarifs (voir mes_prix.example.yaml) ; avec Docker, à monter
+                               # dans le conteneur (ligne en commentaire dans docker-compose.yml)

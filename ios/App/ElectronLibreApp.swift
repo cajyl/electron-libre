@@ -8,6 +8,7 @@ struct ElectronLibreApp: App {
 
     init() {
         PhoneLink.shared.start()  // tôt : la montre peut réveiller l'appli pour une commande
+        Server.keepKeyOnThisDevice()
     }
 
     var body: some Scene {

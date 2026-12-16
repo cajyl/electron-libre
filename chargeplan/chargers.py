@@ -57,7 +57,7 @@ _CITY_BEFORE_CP = re.compile(r"([A-Za-zÀ-ÿ'][A-Za-zÀ-ÿ' -]*?)\s+\d{5}(?:\s+F
 
 def _brand(st: dict) -> str:
     for k in ("enseigne", "operator"):
-        b = _SUFFIX.sub(" ", st.get(k) or "").strip(" -/")
+        b = _SUFFIX.sub(" ", (st.get(k) or "")[:120]).strip(" -/")
         if b and not b.isdigit() and not _CODE.match(b):
             return " ".join(b.split())
     return "Borne"
@@ -65,7 +65,7 @@ def _brand(st: dict) -> str:
 
 def _short_address(addr: str | None) -> tuple[str, str]:
     """(rue, commune) à partir d'une adresse IRVE, au mieux."""
-    a = re.sub(r"[\s,]+France$", "", " ".join((addr or "").replace("\n", " ").split()), flags=re.I)
+    a = re.sub(r"[\s,]+France$", "", " ".join((addr or "")[:300].replace("\n", " ").split()), flags=re.I)
     if not a:
         return "", ""
     parts = [x.strip() for x in a.split(",") if x.strip()]
@@ -87,7 +87,7 @@ def _short_address(addr: str | None) -> tuple[str, str]:
 
 
 def display_name(st: dict) -> str:
-    name = " ".join((st.get("name") or "").split())
+    name = " ".join((st.get("name") or "")[:200].split())
     name = re.sub(r"/[A-Za-z0-9-]{6,}$", "", name).strip()  # « Freshmile France/LME75FW9CBSP3A »
     brand = _brand(st)
     clean = " ".join(_SUFFIX.sub(" ", name).split())

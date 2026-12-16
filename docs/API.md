@@ -11,15 +11,31 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
   s'en sert pas.
 - Toutes les routes exigent une clé, en-tête `Authorization: Bearer <clé>` : la clé de l'appareil (donnée par
   `POST /api/v1/pairing/claim` contre le code du QR code ou du lien, ou par `chargeplan device-key`), ou la clé
-  principale du serveur. Seuls le navigateur principal et la clé principale relient ou retirent des appareils.
-- Accueil d'un serveur neuf (9/12/2026), sans clé : `GET /api/v1/welcome` (`open`, `reason` : `owner`, `late` ou
-  `network`, `seconds_left`, `minutes`) et `POST /api/v1/welcome` `{"name": "Safari sur Mac"}`, qui rend la clé du
-  navigateur principal (rôle `owner`), une seule fois. `POST /api/v1/pairing` rend aussi `web_url`
-  (`<serveur>/#/relier?c=<code>`) et `web_svg` pour relier un autre navigateur. `?token=` dans l'adresse ne vaut que pour lire
-  (GET). Trop d'essais ratés : 429 pendant quelques minutes. Une même commande de la voiture (klaxon, feux, clim,
-  limite) au plus toutes les 20 s (429 sinon). Corps de requête : 64 Ko au plus.
-- La description complète est servie par le serveur : `/openapi.json` (pour générer le code des applis) ; les pages
-  lisibles `/docs` seulement avec `api.docs: true` (elles chargent leur code depuis un CDN).
+  principale du serveur. Seuls les navigateurs principaux et la clé principale relient ou retirent des appareils.
+- Accueil d'un serveur neuf (9/12/2026, règle du 16/12/2026), sans clé : `GET /api/v1/welcome` (`open`, `reason` :
+  `owner`, `late` ou `network`, `seconds_left`, `minutes`) et `POST /api/v1/welcome`
+  `{"name": "Safari sur Mac", "origin": "https://..."}`, qui rend la clé du navigateur principal (rôle `owner`), une
+  seule fois. `origin` (facultatif) est le `location.origin` du navigateur : l'adresse par laquelle il voit le
+  serveur ; en https et sans `api.public_url` réglé, le serveur la retient comme son adresse publique (QR code,
+  boutons des notifications). L'accueil n'existe que sur un serveur vierge : aucun navigateur ne l'a pris, aucun
+  appareil n'a été relié (même retiré depuis), la clé principale n'a jamais servi ; sinon `reason` vaut `owner`.
+  `chargeplan welcome --reopen` puis un redémarrage le rouvre (dans les 15 minutes qui suivent ce démarrage, 24 h au
+  plus) et retire l'ancien navigateur principal (les autres appareils restent reliés).
+- `POST /api/v1/pairing` `{"origin": "https://...", "owner": false}` (corps facultatif) : un code d'appairage. Il rend
+  `url` et `svg` (le QR code pour l'iPhone), `web_url` (`<serveur>/#/relier?c=<code>`) et `web_svg` pour relier un
+  autre navigateur, `expires`, et `warning` quand l'adresse du QR code ne marchera pas sur un iPhone (pas de https,
+  ou adresse de cette machine) : à afficher sous le QR code. Adresse du QR code : `api.public_url`, sinon `origin`
+  (si son nom est bien celui de la requête), sinon l'adresse de la requête. `owner: true` relie un navigateur
+  principal de plus (Plus › Appareils › Relier un navigateur, « Navigateur principal »), pour ne pas tout perdre
+  avec un seul navigateur.
+- `?token=` dans l'adresse ne vaut que pour lire (GET). Trop d'essais ratés : 429 pendant quelques minutes. Une même
+  commande de la voiture (klaxon, feux, clim, limite) au plus toutes les 20 s (429 sinon). Corps de requête : 64 Ko
+  au plus.
+- La description complète (`/openapi.json`, pour générer le code des applis) et ses pages lisibles (`/docs`) ne sont
+  servies qu'avec `api.docs: true` dans `config.yaml` (les pages chargent leur code depuis un CDN) : un serveur ne
+  se fait pas reconnaître d'une requête.
+- Les commandes `chargeplan …` citées ici se lancent sur le serveur : avec Docker,
+  `docker compose exec chargeplan chargeplan …` dans le dossier de `docker-compose.yml`.
 - Accès : l'adresse de ton serveur, de préférence sur ton réseau privé (Tailscale, WireGuard). La voiture n'étant
   pas sur ce réseau, son appli demandera une adresse joignable de l'extérieur, protégée par sa clé.
 
@@ -45,12 +61,17 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 | `DELETE /api/v1/climate/departure/{id}` | Retirer un départ noté |
 | `POST /api/v1/climate/skip` | `{"key": "..."}` : « Pas cette fois » pour un lancement prévu |
 | `POST /api/v1/climate/stop` | Arrêter la clim (ajouté le 8/12/2026 ; 409 si le fournisseur ne sait pas, 502 si la voiture refuse) |
+| `GET /api/v1/glance` → `health` | La voiture est-elle bien relevée ? (16/12/2026) `{"vehicle": ..., "text": ..., "checked_min": ...}`. `vehicle` : `ok`, `login` (compte Renault pas encore relié), `auth` (Renault demande de se reconnecter, environ tous les 30 jours), `quota` (Renault limite les demandes : relevés ralentis une heure), `down` (Renault ne répond plus depuis plusieurs essais). `text` : la phrase à afficher, avec la commande à lancer s'il y en a une (`renault-login`). `checked_min` : minutes depuis le dernier relevé réussi (pas l'âge des données de la voiture, qui peut dormir des jours). Absent d'un serveur plus ancien |
 | `GET /api/v1/glance` → `drive` | Présent seulement quand la voiture roule (10/12/2026) : `line`, la ligne la plus utile pour qui conduit, choisie par le serveur dans cet ordre (arrivée prévue d'un trajet connu, sinon l'arrêt conseillé ; batterie basse : la borne fiable la plus proche ; loin de la maison : de quoi rentrer ; sinon l'autonomie), `sub` (km faits, conso du trajet), `tone` (`ok`, `warn`, `bad`), `dest`, `arrive_soc`, `eta`, `km`, `kwh_100`, `source` (`voiture` : appli de la voiture, en direct ; `cloud` : Renault) |
 | `GET /api/v1/push` | Les notifications d'Apple (10/12/2026) : `ready` (le serveur a sa clé APNs), ce que reçoit cet appareil (`prefs`), dernier envoi réussi ou raté |
 | `POST /api/v1/push` | Ce qu'une appli iPhone envoie à chaque lancement, champ absent inchangé : `bundle`, `env` (`sandbox` ou `production`), `device_token` (pastille, réveil discret), `widgets_token` (iOS 26), `start_tokens` (`charge`, `trip` : le serveur ouvre l'activité tout seul), `prefs` (`badge`, éteint par défaut ; `live_charge`, `live_trip`, allumés par défaut). Les jetons partent avec l'appareil quand il est retiré |
 | `POST /api/v1/push/activity` | `{"kind": "trip", "activity_id": "...", "token": "..."}` : le jeton d'une activité en cours, pour la tenir à jour ; sans `token`, elle s'est terminée sur l'iPhone |
 | `GET /api/v1/settings`, `POST /api/v1/settings` | Le rythme des relevés (10/12/2026) : `poll_driving` (relevé serré quand la voiture est éveillée, réglable), les rythmes (`repos` 30 min, `branchee` 10, `eveillee` 5, `maintenant`), `awake`, `moving`, `quota_hits` (refus de Renault pour excès de demandes) |
 | `POST /api/v1/vehicle/awake` | `{"minutes": 30}` : « Je prends la voiture », relevés toutes les 5 min pendant ce temps (raccourci de l'iPhone, automatisation « quand CarPlay se connecte ») |
+
+Hors v1, pour l'appli web seulement (peut bouger) : `POST /api/vehicle/poll` (bouton Actualiser) relève la voiture
+tout de suite ; si Renault refuse ou ne répond pas, 502 avec la phrase à afficher (la même que `health.text`) ; une
+seconde demande dans les 30 s, 429 (« Relevé demandé il y a moins de 30 s ») au lieu de l'ancien état.
 
 ## Exemple
 
@@ -61,6 +82,7 @@ GET /api/v1/glance
   "updated_at": "2026-12-07T13:40:00+00:00",
   "name": "Scénic E-Tech",
   "car": {"soc": 100, "range_km": 401, "plugged": false, "charging": false, "place": "à la maison", "age_min": 7, ...},
+  "health": {"vehicle": "ok", "text": null, "checked_min": 4},
   "limit_pct": 100,
   "charge": null,
   "brief": {"title": "Tranquille jusqu'à samedi soir.", "detail": "...", "tone": "ok"},
@@ -88,8 +110,9 @@ Après chaque relevé, si le serveur a la clé APNs de l'environnement de l'iPho
   Sans canal, repli sur les jetons d'activité. Les dates de `content-state` sont en secondes depuis le 1er janvier 2001
   (format de décodage d'ActivityKit), celles d'`aps` en secondes Unix.
 
-Un jeton refusé par Apple (410, `BadDeviceToken`, `Unregistered`) est oublié. `chargeplan doctor --push` envoie la
-pastille et les widgets tout de suite à chaque iPhone enregistré.
+Un jeton refusé par Apple (410, `BadDeviceToken`, `Unregistered`) est oublié. `chargeplan doctor --push` (avec
+Docker : `docker compose exec chargeplan chargeplan doctor --push`) envoie la pastille et les widgets tout de suite à
+chaque iPhone enregistré.
 
 ## Ensuite
 

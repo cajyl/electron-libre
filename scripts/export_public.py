@@ -46,10 +46,20 @@ SECRETS = [
 ]
 
 
+# les seuls fichiers binaires publiés (relus à l'œil avant d'entrer ici : une image peut montrer une plaque, une
+# carte du domicile) ; tout autre binaire refuse l'export (revue de sécurité du 16/12/2026)
+BINARIES = {
+    "android/gradle/wrapper/gradle-wrapper.jar", "docs/public/accueil.png", "docs/public/apercu.png",
+    "docs/public/social.png", "ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+}
+
+
 def tracked() -> list[str]:
-    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
+    """Les fichiers versionnés seulement : un fichier oublié dans un dossier publié (capture, export, note) ne part
+    pas sans avoir été commité, donc relu."""
+    out = subprocess.run(["git", "ls-files", "--cached", "-z"], cwd=ROOT,
                          capture_output=True, text=True, check=True).stdout
-    return sorted(set(out.split()))
+    return sorted({p for p in out.split("\0") if p})
 
 
 def wanted(path: str) -> bool:
@@ -75,8 +85,11 @@ def main() -> None:
     found = []
     for p in files:
         data = (ROOT / p).read_bytes()
-        if b"\0" in data[:4096]:  # binaire (images) : on ne lit pas, on regarde seulement le nom
-            text = p
+        if b"\0" in data[:4096] or p.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".jar", ".pdf", ".zip")):
+            if p not in BINARIES:   # binaire inconnu : il faut le regarder, puis l'ajouter à BINARIES
+                found.append(f"{p}: fichier binaire hors de la liste BINARIES")
+                continue
+            text = p   # binaire connu : on ne lit pas, on regarde seulement le nom
         else:
             text = data.decode("utf-8", errors="replace")
         for n, line in enumerate(text.splitlines(), 1):

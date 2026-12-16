@@ -416,7 +416,8 @@ input[type=range].slide::-moz-range-thumb { width: 28px; height: 28px; border: n
 .map-top .chips::-webkit-scrollbar { display: none; }
 .map-top .chip { background: var(--glass); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); font-size: 14px; padding: 8px 14px; flex: none; box-shadow: var(--glass-edge); }
 .map-top .chip.on { background: var(--text); color: #000; }
-.map-msg { display: inline-block; margin-top: 10px; padding: 8px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2); white-space: nowrap; }
+/* une ligne le plus souvent ; un message long (base des bornes en téléchargement) passe à la ligne au lieu de déborder */
+.map-msg { display: inline-block; max-width: 100%; margin-top: 10px; padding: 8px 14px; border-radius: 17px; font-size: 13px; color: var(--text-2); }
 .map-fab { position: absolute; right: 14px; top: -58px; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; color: var(--text); }
 .map-fab svg { width: 20px; height: 20px; }
 .pin { font: 600 13px/1 var(--font); color: var(--text); background: rgba(44, 44, 46, .78); backdrop-filter: blur(12px) saturate(180%); -webkit-backdrop-filter: blur(12px) saturate(180%);

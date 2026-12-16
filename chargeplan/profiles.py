@@ -47,7 +47,8 @@ class VehicleProfile:
     # Un plafond colle mieux aux essais qu'un facteur : au-delà de ~45 %, la courbe est déjà sous le plafond.
     cold_battery_dc_max_kw: float | None = None
     consumption: Consumption = field(default_factory=Consumption)
-    # Puissance AC réellement obtenue (câble monophasé, borne bridée...). None = ac_max_kw.
+    # Puissance AC réellement obtenue (câble monophasé, borne bridée...). None (ou `vehicle.ac_effective_kw: null`)
+    # = ac_max_kw, la puissance AC du profil : la valeur d'un Scénic imposée à une Zoe faussait durées et prix.
     ac_effective_kw: float | None = None
     # Bornes DC lentes (24 kW de rue) : courbe mesurée, la courbe haute puissance ne s'y applique pas.
     dc_curve_slow: list[tuple[float, float]] | None = None
@@ -113,6 +114,14 @@ class VehicleProfile:
         return kwh / self.usable_kwh * 100.0
 
 
+def _kw_or_none(v) -> float | None:
+    """`null`, vide ou 0 : pas de réglage (la puissance du profil) ; sinon des kW, même écrits en texte (« 7.4 »)."""
+    if v in (None, ""):
+        return None
+    x = float(str(v).replace(",", "."))
+    return x if x > 0 else None
+
+
 def _interp(curve, soc: float) -> float:
     pts = sorted(curve)
     for (s0, p0), (s1, p1) in zip(pts, pts[1:]):
@@ -141,7 +150,7 @@ def load_profile(path: str | Path, overrides: dict | None = None) -> VehicleProf
         cold_battery_dc_max_kw=(float(data["cold_battery_dc_max_kw"]) if data.get("cold_battery_dc_max_kw")
                                 else None),
         consumption=cons,
-        ac_effective_kw=overrides.get("ac_effective_kw"),
+        ac_effective_kw=_kw_or_none(overrides.get("ac_effective_kw")),
         dc_curve_slow=([tuple(map(float, p)) for p in data["dc_curve_slow"]] if data.get("dc_curve_slow")
                        else None),
         dc_slow_max_charger_kw=float(data.get("dc_slow_max_charger_kw", 0) or 0),

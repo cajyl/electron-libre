@@ -336,7 +336,7 @@ def test_jeton_expire_previent_une_fois(svc):  # noqa: F811
         with pytest.raises(VehicleAuthError):
             asyncio.run(svc.poll_vehicle())
     titles = [t for t, *_ in svc.sent]
-    assert titles.count("Reconnecte chargeplan à My Renault") == 1
+    assert titles.count("Reconnecte Électron libre à My Renault") == 1
 
 
 # ---------------------------------------------------------------- alertes de trajet

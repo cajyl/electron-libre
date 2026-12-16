@@ -34,6 +34,58 @@ def _svc(args):
     return Service(load_config(args.config))
 
 
+def _ask_number(prompt: str, n: int) -> int:
+    """Un numéro de 1 à n (Entrée : 1), redemandé tant qu'il n'est pas valable. Rend l'indice (à partir de 0)."""
+    while True:
+        k = input(prompt).strip() or "1"
+        if k.isdigit() and 1 <= int(k) <= n:
+            return int(k) - 1
+        print(f"  Un numéro de 1 à {n}, s'il te plaît.")
+
+
+def check_data_dir(cfg) -> None:
+    """Le dossier des données doit être accessible en écriture, sinon SQLite échoue et Docker redémarre le serveur en
+    boucle sans rien dire (revue d'usage du 16/12/2026 : `./data` créé par Docker au nom de root)."""
+    d = cfg.path(cfg.raw["data_dir"])
+    who = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "?"
+    msg = (f"Le dossier des données ({d}) n'est pas accessible en écriture pour l'utilisateur {who}. "
+           f"Sur la machine : `sudo chown -R {who} data`, ou règle PUID et PGID dans `.env`.")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except PermissionError:
+        raise SystemExit(msg) from None
+    db_file = d / "chargeplan.sqlite"
+    if not os.access(d, os.W_OK | os.X_OK) or (db_file.exists() and not os.access(db_file, os.W_OK)):
+        raise SystemExit(msg)
+
+
+async def _first_contact(svc) -> list[str]:
+    """Juste après la connexion : un relevé, l'historique des charges et la fiche de la voiture, pour savoir tout de
+    suite que ça marche (sans attendre le tour suivant du serveur, jusqu'à 30 min, ni 6 h pour l'historique)."""
+    from .energy import fr
+    from .security import safe
+    lines = []
+    try:
+        st = await svc.poll_vehicle()
+        if st and st.soc is not None:
+            lines.append(f"Premier relevé : {fr(st.soc, 0)} %"
+                         + (f", {fr(st.autonomy_km, 0)} km." if st.autonomy_km is not None else "."))
+        else:
+            lines.append("Premier relevé : la voiture n'a pas encore donné son %, le serveur réessaiera.")
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Premier relevé raté ({safe(e)[:150]}) : le serveur réessaiera tout seul.")
+    try:
+        n = await svc.import_charge_history()
+        lines.append(f"Historique des charges : {n} charge(s) importée(s).")
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Historique des charges indisponible pour l'instant ({safe(e)[:150]}).")
+    try:
+        await svc.refresh_vehicle_details()
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Fiche de la voiture indisponible pour l'instant ({safe(e)[:150]}).")
+    return lines
+
+
 def _print_station(e: dict, i: int | None = None) -> None:
     r = e["reliability"]
     head = f"{i}. " if i is not None else ""
@@ -170,20 +222,32 @@ def main(argv=None):
         def choose(emails):
             for i, e in enumerate(emails, 1):
                 print(f"  {i}. {e.obfuscated}")
-            k = input("Adresse qui doit recevoir le code [1] : ").strip() or "1"
-            return emails[int(k) - 1].id
+            return emails[_ask_number("Adresse qui doit recevoir le code [1] : ", len(emails))].id
+
+        def choose_car(cars):
+            # une voiture par serveur : pour deux voitures, deux dossiers et deux ports
+            print("Plusieurs voitures sur ce compte My Renault (celles qu'Électron libre connaît en premier) :")
+            for i, c in enumerate(cars, 1):
+                vin = c.get("vin") or ""
+                print(f"  {i}. {c.get('model') or c.get('model_code') or 'modèle inconnu'}, {vin[:6]}…{vin[-4:]}"
+                      + (" (profil connu)" if c.get("known") else ""))
+            return cars[_ask_number("Voiture à suivre [1] : ", len(cars))]
 
         def ask(attempt):
             if attempt == 0:
                 print("My Renault envoie un code de vérification par e-mail.")
             return input("Code reçu : " if attempt == 0 else "Code refusé, réessaie : ")
 
-        info = asyncio.run(prov.login(email, pwd, ask_code=ask, choose_email=choose))
+        from . import profiles
+        known = {m for p in profiles.catalog(svc.cfg.profiles_dir) for m in p["models"]}
+        info = asyncio.run(prov.login(email, pwd, ask_code=ask, choose_email=choose, choose_vehicle=choose_car,
+                                      known_models=known))
         print(f"OK : {info.get('model') or 'véhicule'} ({info.get('model_code') or '?'}), VIN {info['vin'][:6]}…, "
               "jeton enregistré. Appareil mémorisé : pas de nouveau code avant ~30 jours.")
-        from . import profiles
         svc = _svc(args)
-        prof = svc.resolve_profile()
+        for line in asyncio.run(_first_contact(svc)):
+            print(line)
+        prof = svc.profile
         if svc.cfg.auto_profile:
             print(f"Profil de la voiture : {prof.name}" + (
                 " (aucun profil pour ce modèle : le générique, sa capacité se mesurera sur l'historique des charges ;"
@@ -355,9 +419,12 @@ def main(argv=None):
         m = svc.cfg["api"].get("welcome_minutes", security.WELCOME_MINUTES)
         if args.reopen:
             devices.reopen_welcome(svc.con)
-            print(f"Accueil rouvert : redémarre le serveur, puis ouvre l'appli web dans les {m} minutes.")
+            print(f"Accueil rouvert pour 24 h, l'ancien navigateur principal est retiré (les iPhone restent reliés) : "
+                  f"redémarre le serveur, puis ouvre l'appli web dans les {m} minutes.")
         else:
-            print("déjà servi" if devices.welcome_used(svc.con) else f"ouvert {m} minutes après chaque démarrage")
+            print("fermé (un navigateur, un appareil ou la clé principale a déjà servi ; --reopen pour le rouvrir)"
+                  if devices.welcome_used(svc.con) else f"ouvert {m} minutes après chaque démarrage, tant que "
+                  "personne ne s'est relié")
     elif args.cmd == "unpair":
         from . import devices
         print("retiré" if devices.revoke(_svc(args).con, args.id) else "inconnu ou déjà retiré")
@@ -401,7 +468,10 @@ def main(argv=None):
 
         from .api import create_app
         from . import security
-        svc = _svc(args)
+        from .service import Service
+        cfg = load_config(args.config)
+        check_data_dir(cfg)
+        svc = Service(cfg)
         a = svc.cfg["api"]
         security.tighten_data_dir(svc.cfg.data_dir)
         host = a["host"]

@@ -1,4 +1,9 @@
-// Copier en Signing.local.xcconfig (jamais versionné) et mettre l'identifiant de ton équipe Apple.
+// Copier en Signing.local.xcconfig (jamais versionné).
+// 1. L'identifiant de ton équipe Apple (Xcode, Settings, Accounts ; ou developer.apple.com, Membership).
 DEVELOPMENT_TEAM = XXXXXXXXXX
-// Avec ta propre équipe, prends un identifiant à toi (il doit être unique chez Apple) :
-// EL_BUNDLE_ID = com.exemple.electronlibre
+// 2. Obligatoire : un identifiant d'appli à toi (com.cajyl.electronlibre appartient déjà à une autre équipe).
+//    Les widgets, la montre, le groupe d'applis et le trousseau en dérivent tout seuls.
+EL_BUNDLE_ID = com.tonnom.electronlibre
+// 3. Sans les notifications d'Apple : obligatoire avec une équipe gratuite, conseillé pour commencer.
+//    Retire cette ligne seulement avec une équipe payante et une clé APNs posée sur ton serveur.
+EL_PUSH_VARIANT = -sans-push

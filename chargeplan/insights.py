@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from . import db
+from .security import safe
 from .vehicle import latest_state
 
 log = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ def forecast(svc, now: datetime | None = None, days: int = 7, trips: list[dict] 
         try:
             trips = svc.upcoming_trip_list(hours=days * 24, now=now)
         except Exception as e:  # noqa: BLE001
-            log.warning("trajets à venir illisibles : %s", e)
+            log.warning("trajets à venir illisibles : %s", safe(e))
             trips = []
     events = []
     for tr in trips:
@@ -225,7 +226,7 @@ def cold_note(svc, st, now: datetime) -> str | None:
         try:
             temp = svc.temp_fn(st.lat, st.lon, morning)
         except Exception as e:  # noqa: BLE001
-            log.debug("météo de demain : %s", e)
+            log.debug("météo de demain : %s", safe(e))
             return None
         db.set_meta(svc.con, key, "" if temp is None else str(temp))
     else:
@@ -244,9 +245,17 @@ def brief(svc, now: datetime | None = None) -> dict:
     now = now or datetime.now(svc.tz)
     st = latest_state(svc.con)
     fc = forecast(svc, now)
+    health = svc.health()
+    if health["vehicle"] != "ok":
+        # compte pas relié, jeton expiré, Renault en panne : le dire avant tout, sinon l'écran montre un relevé qui
+        # vieillit comme celui d'une voiture garée (revue d'usage du 16/12/2026)
+        return {"title": "Voiture non relevée.", "detail": health["text"], "extra": [], "tone": "warn",
+                "forecast": fc}
     if not st or st.soc is None:
-        return {"title": "Pas encore de relevé de la voiture.", "detail": "Actualise, ou saisis le % à la main.",
-                "tone": "warn", "forecast": fc}
+        manual = svc.cfg["vehicle"]["provider"] == "manual"
+        return {"title": "Pas encore de relevé de la voiture.",
+                "detail": "Saisis le % à la main." if manual else "Le premier relevé arrive : actualise dans un instant.",
+                "extra": [], "tone": "warn", "forecast": fc}
     soc = float(st.soc)
     sess = session.current(svc)
     extra = []
@@ -310,7 +319,7 @@ def brief(svc, now: datetime | None = None) -> dict:
     if pk.get("end") is not None and pk.get("days_left") is not None and pk["days_left"] <= lead:
         e = datetime.fromisoformat(pk["end"])
         extra.append(("Ton abonnement résident est terminé depuis " if pk["days_left"] < 0
-                      else "Ton abonnement résident se termine ") + f"{day_name(e, now)} : renouvelle-le dans EasyPark.")
+                      else "Ton abonnement résident se termine ") + f"{day_name(e, now)} : renouvelle-le.")
     cold = cold_note(svc, st, now)
     if cold:
         extra.append(cold)

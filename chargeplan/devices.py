@@ -30,14 +30,15 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def new_pairing(con, minutes: int = CODE_MINUTES) -> tuple[str, datetime]:
-    """Un code d'appairage neuf (le code en clair n'est rendu qu'ici, jamais stocké)."""
+def new_pairing(con, minutes: int = CODE_MINUTES, owner: bool = False) -> tuple[str, datetime]:
+    """Un code d'appairage neuf (le code en clair n'est rendu qu'ici, jamais stocké). `owner` : l'appareil relié sera
+    un navigateur principal de plus (il relie et retire les autres), pour ne pas dépendre d'un seul navigateur."""
     now = _now()
     con.execute("DELETE FROM pairing WHERE expires_ts < ? OR used_ts IS NOT NULL", (_iso(now - timedelta(days=1)),))
     code = secrets.token_urlsafe(24)
     expires = now + timedelta(minutes=minutes)
-    con.execute("INSERT INTO pairing(code_hash, created_ts, expires_ts) VALUES(?,?,?)",
-                (_hash(code), _iso(now), _iso(expires)))
+    con.execute("INSERT INTO pairing(code_hash, created_ts, expires_ts, role) VALUES(?,?,?,?)",
+                (_hash(code), _iso(now), _iso(expires), "owner" if owner else None))
     con.commit()
     return code, expires
 
@@ -55,8 +56,9 @@ def claim(con, code: str, name: str | None = None) -> str | None:
         con.commit()
         return None
     key = "el_" + secrets.token_urlsafe(32)
-    con.execute("INSERT INTO device(name, key_hash, created_ts, last_seen_ts) VALUES(?,?,?,?)",
-                ((name or "Appareil").strip()[:60] or "Appareil", _hash(key), _iso(now), _iso(now)))
+    con.execute("INSERT INTO device(name, key_hash, created_ts, last_seen_ts, role) VALUES(?,?,?,?,?)",
+                ((name or "Appareil").strip()[:60] or "Appareil", _hash(key), _iso(now), _iso(now),
+                 "owner" if row["role"] == "owner" else None))
     con.commit()
     return key
 
@@ -96,14 +98,55 @@ def has_owner(con) -> bool:
     return con.execute("SELECT 1 FROM device WHERE role='owner' AND revoked_ts IS NULL LIMIT 1").fetchone() is not None
 
 
+REOPEN_HOURS = 24
+
+
+def _reopened(con) -> bool:
+    """`chargeplan welcome --reopen` demandé il y a moins de 24 h (efface la demande plus ancienne)."""
+    r = con.execute("SELECT value FROM meta WHERE key='welcome_reopen'").fetchone()
+    if not r:
+        return False
+    try:
+        when = datetime.fromisoformat(r[0])
+    except (TypeError, ValueError):
+        when = None
+    if when and _now() - when < timedelta(hours=REOPEN_HOURS):
+        return True
+    con.execute("DELETE FROM meta WHERE key='welcome_reopen'")
+    con.commit()
+    return False
+
+
 def welcome_used(con) -> bool:
-    """L'accueil a déjà servi (ou un propriétaire existe) : il ne se rouvre plus de lui-même, même si le propriétaire
-    est retiré ensuite ; seulement par `chargeplan welcome --reopen` sur le serveur."""
-    return has_owner(con) or con.execute("SELECT 1 FROM meta WHERE key='welcome_used'").fetchone() is not None
+    """L'accueil ne sert que sur un serveur vierge (revue de sécurité du 16/12/2026) : il est fermé pour toujours dès
+    qu'un propriétaire existe, qu'un appareil a été relié (même retiré depuis) ou que la clé principale a servi. Avant,
+    un serveur relié par la clé principale ou par `chargeplan pair` rouvrait l'accueil 15 min après chaque
+    redémarrage : n'importe quel appareil du réseau privé pouvait le prendre. Seul `chargeplan welcome --reopen`
+    le rouvre, pour 24 h au plus."""
+    if has_owner(con):
+        return True
+    if _reopened(con):
+        return False
+    return (con.execute("SELECT 1 FROM meta WHERE key='welcome_used'").fetchone() is not None
+            or con.execute("SELECT 1 FROM device LIMIT 1").fetchone() is not None)
+
+
+def close_welcome(con) -> None:
+    """La clé principale a servi : le serveur n'est plus vierge (sauf réouverture demandée sur le serveur)."""
+    if _reopened(con):
+        return
+    con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('welcome_used', ?)", (_iso(_now()),))
+    con.commit()
 
 
 def reopen_welcome(con) -> None:
+    """Secours, sur le serveur (navigateur principal perdu) : l'ancien navigateur principal est retiré et l'accueil se
+    rouvre (15 min après le démarrage) même si des appareils existent ou si la clé principale a servi, pendant 24 h au
+    plus ou jusqu'à ce qu'un navigateur le prenne."""
     con.execute("DELETE FROM meta WHERE key='welcome_used'")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('welcome_reopen', ?)", (_iso(_now()),))
+    # le navigateur principal perdu est retiré (sinon l'accueil resterait fermé par lui) ; les iPhone restent reliés
+    con.execute("UPDATE device SET revoked_ts=? WHERE role='owner' AND revoked_ts IS NULL", (_iso(_now()),))
     con.commit()
 
 
@@ -118,6 +161,7 @@ def claim_owner(con, name: str | None = None) -> str | None:
     con.execute("INSERT INTO device(name, key_hash, created_ts, last_seen_ts, role) VALUES(?,?,?,?, 'owner')",
                 ((name or "Navigateur").strip()[:60] or "Navigateur", _hash(key), now, now))
     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('welcome_used', ?)", (now,))
+    con.execute("DELETE FROM meta WHERE key='welcome_reopen'")
     con.commit()
     return key
 

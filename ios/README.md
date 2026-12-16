@@ -1,7 +1,10 @@
 # Électron libre pour iPhone et Apple Watch
 
-Appli native SwiftUI (iOS 18 et plus, watchOS 11 et plus) qui affiche et commande, rien de plus : ton serveur reste
+Appli native SwiftUI (iOS 26 et plus, watchOS 11 et plus) qui affiche et commande, rien de plus : ton serveur reste
 le cerveau, par l'API v1 (`docs/API.md`). Aucune donnée de la voiture n'est calculée sur le téléphone.
+
+Elle n'est pas sur l'App Store : tu la compiles toi-même (voir « Construire »). Il faut un Mac avec Xcode 26, un
+iPhone sous iOS 26, et Tailscale (ou une adresse https) entre l'iPhone et le serveur.
 
 ## Ce qu'elle fait
 
@@ -9,8 +12,10 @@ Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Pl
 
 - **Voiture** (un seul écran) : la voiture, gros %, autonomie, ligne de lumière avec la limite de charge, mot du
   jour ou, pendant une charge, sa carte (cible, heure, puissance, heure limite de débranchement et sa raison) ;
-  commandes Clim, Limite (80, 90, 100 %) et Retrouver (feux, klaxon) ; mesures en grand (dedans, dehors par la
-  météo à la voiture, compteur) ; puis ta borne, le prochain trajet et le mois, qui ouvrent leur onglet.
+  commandes Clim, Limite (80, 90, 100 %) et Retrouver (feux, klaxon : jamais essayés sur une vraie voiture) ; mesures
+  en grand (dedans, dehors par la météo à la voiture, compteur) ; puis ta borne, le prochain trajet et le mois, qui
+  ouvrent leur onglet. Si le serveur ne relève plus la voiture (compte Renault pas encore relié, connexion à refaire
+  environ tous les 30 jours, Renault qui limite ou ne répond plus), un bandeau le dit, avec quoi faire.
 - **Bornes** : carte Apple Plans autour de la voiture, tes favorites puis les meilleures autour ; une fiche par
   borne (fiabilité et raisons, durée et coût jusqu'à 80 %, horaires, **Y aller** dans Plans).
 - **Trajets** : les grands trajets à venir et leur verdict (« Ça passe », « Un arrêt », « Charger avant »), puis la
@@ -23,7 +28,8 @@ Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Pl
   de Musique).
 - **Widgets** (écran d'accueil et écran verrouillé) et **charge en direct** (écran verrouillé, Dynamic Island).
 - **La clim ne part jamais d'un seul toucher** : une feuille avec la température, « Lancer », « Arrêter », et
-  « Prépare-la pour un départ » (« je pars à 8 h 10 »). Le *mode auto* la prépare avant chaque départ connu.
+  « Prépare-la pour un départ » (« je pars à 8 h 10 »). Le *mode auto*, éteint tant que tu ne l'allumes pas, la
+  prépare avant chaque départ connu (une invitation reçue dans un agenda de tous les jours ne la lance jamais).
   L'état affiché est celui qu'on peut affirmer : la voiture ne dit l'état de sa clim qu'à ses moments.
 - **Mode démo** (« Essayer avec des données d'exemple ») : une charge en cours, données fictives, aucun appel réseau.
 
@@ -37,33 +43,55 @@ Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Pl
 
 ## Relier l'iPhone à ton serveur
 
-1. Ouvre l'appli web de ton serveur dans un navigateur. Serveur neuf : elle te propose d'en faire le tien (**C'est
-   mon serveur**, dans les 15 minutes après son démarrage), sans clé à recopier. Puis **Plus › Appareils › Relier un
-   iPhone** (secours : `chargeplan pair` dans un terminal). Un QR code s'affiche, valable 10 minutes, une seule fois.
-   L'appli web ouverte sur l'iPhone lui-même propose « Cet iPhone : ouvrir dans l'appli », sans QR code.
+1. Ouvre l'appli web de ton serveur dans un navigateur, **par son adresse https** (`tailscale serve`, voir le README
+   principal). Serveur neuf : elle te propose d'en faire le tien (**C'est mon serveur**, dans les 15 minutes après
+   son démarrage), sans clé à recopier. Puis **Plus › Appareils › Relier un iPhone** (secours, sur le serveur :
+   `docker compose exec chargeplan chargeplan pair`, ou `chargeplan pair` hors Docker). Un QR code s'affiche, valable
+   10 minutes, une seule fois. L'appli web ouverte sur l'iPhone lui-même propose « Cet iPhone : ouvrir dans
+   l'appli », sans QR code.
 2. Vise-le avec l'appareil photo de l'iPhone (ou « Scanner le QR code » dans l'appli). L'appli demande de confirmer
    l'adresse du serveur, puis reçoit **sa propre clé**, rangée dans le trousseau de l'iPhone.
 3. C'est tout. L'appareil apparaît dans **Plus › Appareils**, d'où il se retire d'un geste.
 
 Le serveur doit être joignable par l'iPhone : le plus simple et le plus sûr est [Tailscale](https://tailscale.com)
-sur le serveur et sur l'iPhone. L'appli n'accepte que HTTPS, sauf vers le Mac lui-même pendant le développement.
+sur le serveur et sur l'iPhone. L'appli n'accepte que le HTTPS, sauf vers une adresse Tailscale en chiffres
+(100.x.y.z, déjà chiffrée par Tailscale) et vers la machine elle-même (simulateur, pendant le développement).
+L'adresse du QR code est celle par laquelle tu as ouvert l'appli web (le serveur la retient) : si l'iPhone la
+refuse (« adresse pas chiffrée »), écris l'adresse https de ton serveur dans `api.public_url` de `config.yaml`, puis
+`docker compose restart`.
 
 ## Construire
 
-Il faut un Mac avec Xcode 26 ou plus, un iPhone sous iOS 26 ou plus, et un compte développeur Apple (l'équipe gratuite permet d'essayer sur ton
-propre iPhone, avec ses limites : l'appli est à réinstaller au bout de 7 jours).
+Il faut un Mac avec Xcode 26 ou plus, un iPhone sous iOS 26 ou plus, et un compte Apple dans Xcode (Settings,
+Accounts) : une équipe gratuite suffit pour l'essayer sur ton iPhone.
 
 ```bash
 brew install xcodegen   # une fois
 cd ios
-cp Config/Signing.local.xcconfig.example Config/Signing.local.xcconfig   # puis y mettre ton équipe et ton préfixe
+cp Config/Signing.local.xcconfig.example Config/Signing.local.xcconfig
+```
+
+Puis, dans `Config/Signing.local.xcconfig`, les trois lignes de l'exemple :
+
+1. `DEVELOPMENT_TEAM` : l'identifiant de ton équipe Apple (Xcode, Settings, Accounts ; ou developer.apple.com,
+   Membership).
+2. `EL_BUNDLE_ID` : **obligatoire**, un identifiant d'appli à toi, par exemple `com.tonnom.electronlibre`
+   (`com.cajyl.electronlibre` appartient déjà à une autre équipe : Xcode le refuserait). Les widgets, la montre, le
+   groupe d'applis et le trousseau en dérivent tout seuls.
+3. `EL_PUSH_VARIANT = -sans-push` : l'appli sans les notifications d'Apple. Obligatoire avec une équipe gratuite
+   (elle n'a pas le droit « Push Notifications »), conseillé pour commencer. Retire cette ligne seulement avec une
+   équipe payante et une clé APNs posée sur ton serveur (voir « Sans ouvrir l'appli »).
+
+```bash
 xcodegen generate
 open ElectronLibre.xcodeproj
 ```
 
-`ElectronLibre.xcodeproj`, `Config/Generated/` et `Config/Signing.local.xcconfig` ne sont pas versionnés. Avec ta
-propre équipe, choisis aussi ton identifiant dans `Signing.local.xcconfig` (`EL_BUNDLE_ID`, unique chez Apple) :
-les widgets, la montre, le groupe d'applis et le trousseau en dérivent tout seuls.
+Avec une équipe gratuite : l'appli est à réinstaller tous les 7 jours, pas de pastille ni d'activités tenues à jour
+appli fermée ; tout le reste marche (pas encore essayé avec une équipe gratuite : ouvre une issue si quelque chose
+coince).
+
+`ElectronLibre.xcodeproj`, `Config/Generated/` et `Config/Signing.local.xcconfig` ne sont pas versionnés.
 
 En ligne de commande :
 
@@ -133,20 +161,33 @@ Plus, « Sans ouvrir l'appli », chaque chose se coupe :
 - **Trajet en direct** (allumé) : en roulant, le % et une seule ligne, la plus utile, choisie par le serveur
   (« Arrivée à Chamrousse vers 18 h 40 avec 42 % », l'arrêt conseillé, la borne fiable la plus proche, de quoi rentrer).
   Écran verrouillé, Dynamic Island ; la petite taille (`supplementalActivityFamilies`) sert à la montre (Smart Stack)
-  et à CarPlay sur iOS 26. `Widgets/TripLiveActivity.swift`, `Shared/TripActivity.swift`.
+  et à CarPlay sur iOS 26 (pas encore vu dans une voiture). `Widgets/TripLiveActivity.swift`,
+  `Shared/TripActivity.swift`.
 - **Charge en direct** (allumée) : la même chose pendant une charge.
 - **Batterie sur l'icône** (éteinte) : le % dans la pastille (un nombre seul). iOS demande la permission des pastilles.
 - **Relevé serré en roulant** (réglage du serveur) : toutes les 5 min quand la voiture est éveillée, sinon 30.
 
 Qui tient tout ça à jour : l'appli quand elle relève (ouverture, relevé en arrière-plan d'iOS au plus tôt toutes les
 20 min), et **le serveur, appli fermée, par les notifications d'Apple** (`App/Push.swift` donne au serveur le jeton de
-l'appareil, ceux des activités et celui des widgets, `Widgets/Controls.swift`, `WidgetPush`). Il faut pour ça
-l'autorisation « Push Notifications » sur l'identifiant de l'appli (Xcode l'ajoute s'il est connecté au compte de
-l'équipe) et une clé APNs sur le serveur (`chargeplan/apns.py`). Sans compte connecté dans Xcode :
-`EL_PUSH_VARIANT = -sans-push` dans `Config/Signing.local.xcconfig`, tout le reste marche ; ou, comme sur le Mac
-d'Augustin depuis le 10/12/2026, des profils de développement faits sur developer.apple.com (avec « Push
-Notifications » sur l'identifiant de l'appli et des widgets) et `EL_APP_SIGN_STYLE = Manual`, `EL_APP_PROFILE`,
-`EL_WIDGETS_SIGN_STYLE`, `EL_WIDGETS_PROFILE` dans ce même fichier (la montre reste en automatique).
+l'appareil, ceux des activités et celui des widgets, `Widgets/Controls.swift`, `WidgetPush`). Les notifications
+d'Apple ne portent que la pastille, les widgets et les activités en direct : les alertes écrites (rappel du soir,
+heure limite de débranchement, reconnexion à Renault) passent toujours par ntfy (README principal, section
+Notifications).
+
+Pour les allumer, il faut une équipe Apple payante :
+
+1. Retire la ligne `EL_PUSH_VARIANT = -sans-push` de `Config/Signing.local.xcconfig`, puis `xcodegen generate`.
+   L'autorisation « Push Notifications » est ajoutée à l'identifiant de l'appli par Xcode s'il est connecté au compte
+   de l'équipe ; sinon, des profils de développement faits sur developer.apple.com (avec « Push Notifications » sur
+   l'identifiant de l'appli et des widgets) et `EL_APP_SIGN_STYLE = Manual`, `EL_APP_PROFILE`,
+   `EL_WIDGETS_SIGN_STYLE`, `EL_WIDGETS_PROFILE` dans ce même fichier (la montre reste en automatique).
+2. Sur developer.apple.com, une clé APNs (Keys, « Apple Push Notifications service ») réservée à l'identifiant de
+   ton appli, pour l'environnement « Sandbox » (appli installée depuis Xcode).
+3. Sur le serveur : le fichier `.p8` dans `data/apns-sandbox.p8` (droits 600) et le bloc `apns` de
+   `config.example.yaml` recopié dans `config.yaml` (`team_id`, `sandbox: {key_id: ...}`), puis
+   `docker compose restart`.
+4. Contrôle : `docker compose exec chargeplan chargeplan doctor --push` (hors Docker : `chargeplan doctor --push`)
+   envoie la pastille et les widgets à chaque iPhone enregistré.
 
 Ailleurs dans iOS :
 
