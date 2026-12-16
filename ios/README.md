@@ -105,6 +105,24 @@ xcrun devicectl device install app --device IDENTIFIANT_MONTRE build/DerivedData
 
 Identifiants des appareils : `xcrun devicectl list devices`.
 
+### Envoyer à TestFlight (équipe payante)
+
+Pour installer l'appli par TestFlight plutôt que de la recompiler : une fiche d'appli dans App Store Connect (même
+identifiant que `EL_BUNDLE_ID`), une clé de l'API App Store Connect au rôle **App Manager**, et le certificat
+« Apple Distribution » de l'équipe dans le trousseau du Mac. Apple refuse à une clé App Manager la signature « en
+nuage » d'Xcode (« Cloud signing permission error ») : l'export se fait donc en signature manuelle, avec un profil
+App Store par cible, que le premier script crée par l'API et installe pour Xcode (valables un an).
+
+```bash
+export EL_ASC_KEY_ID=XXXXXXXXXX EL_ASC_ISSUER=identifiant-de-l-emetteur EL_ASC_KEY=/chemin/AuthKey_XXXXXXXXXX.p8
+python tools/profils_appstore.py   # une fois par an : profils App Store des quatre cibles
+tools/testflight.sh                # archive, signe et envoie ; --sans-archive renvoie la dernière archive
+```
+
+Le numéro de build est le nombre de commits du dépôt (toujours croissant, comme Apple l'exige). Une version
+envoyée à TestFlight reçoit les notifications d'Apple de production : le serveur a besoin de la clé APNs
+`apns.production` de la même équipe.
+
 ## Le style
 
 Depuis le 10/12/2026, **le standard d'iOS 26, sans rien réinventer**, et depuis le 16/12/2026 la finition des applis

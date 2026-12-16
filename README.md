@@ -1,5 +1,7 @@
 # Électron libre
 
+[![Tests](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml/badge.svg)](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml)
+
 **Your electric car, your server, your rules.** A self-hosted companion that plans your charging instead of making
 you suffer it: battery and range, trips ahead, chargers you can actually trust (with the real price for *your* car),
 charging sessions, climate before you leave, monthly report. Web app, iPhone, Apple Watch and an in-car app
@@ -211,6 +213,8 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
 - **Your Renault password is never stored**: it's exchanged for a token, kept in a file only the server can read.
 - **Abuse limits**: failed key attempts are throttled, car commands (horn, lights, climate) are spaced by 20 s,
   request bodies are capped, dependencies are pinned with hashes in the Docker image.
+- **No data goes to the publisher**: no account, no analytics, no crash reports. What goes where, service by
+  service: [PRIVACY.md](PRIVACY.md).
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ## Honest limits

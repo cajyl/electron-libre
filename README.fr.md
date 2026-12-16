@@ -1,5 +1,7 @@
 # Électron libre
 
+[![Tests](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml/badge.svg)](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml)
+
 **Ta voiture électrique, ton serveur, tes règles.** Un compagnon auto-hébergé qui anticipe la recharge au lieu de
 te la faire subir : batterie et autonomie, trajets à venir, bornes en qui on peut avoir confiance (avec le vrai prix
 pour *ta* voiture), sessions de charge, clim avant de partir, bilan du mois. Appli web, iPhone, Apple Watch et appli
@@ -222,6 +224,8 @@ Puis décommente le service `osrm` de `docker-compose.yml`, écris `services.osr
   le serveur peut lire.
 - **Garde-fous** : les essais de clé ratés sont freinés, les commandes de la voiture (klaxon, feux, clim) espacées
   de 20 s, la taille des requêtes bornée, et les dépendances figées avec leurs empreintes dans l'image Docker.
+- **Aucune donnée ne part chez l'éditeur** : ni compte, ni statistiques, ni rapports de plantage. Ce qui va où,
+  service par service : [PRIVACY.md](PRIVACY.md).
 - Une faille ? Voir [SECURITY.md](SECURITY.md).
 
 ## Limites, en toute franchise

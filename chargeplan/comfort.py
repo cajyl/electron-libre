@@ -267,7 +267,7 @@ async def run_due(svc, now: datetime | None = None) -> list[str]:
                 note_command(svc, "start", now)
                 result = "lancé"
             svc.con.execute("UPDATE scheduled_action SET status='done', result=? WHERE key=?", (result, r["key"]))
-            # arrêt à distance non documenté pour le Scénic dans renault-api : pas de bouton tant qu'il n'est pas essayé
+            # bouton « Arrêter » seulement si la table de renault-api documente l'arrêt pour ce modèle (Scénic : oui depuis 0.6.4)
             can_stop = svc.supports("actions/hvac-stop")
             notify.send(svc.cfg["notify"], f"Habitacle en route pour {p.get('title', 'ton départ')}",
                         f"{p.get('why', '')}, {p.get('temp', 21)} °C visés. La voiture coupe d'elle-même.", 2,

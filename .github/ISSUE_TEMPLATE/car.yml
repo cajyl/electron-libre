@@ -1,0 +1,59 @@
+name: My car
+description: Tested Électron libre with your car? Tell us what works and what does not (testers wanted). English or French welcome.
+title: "My car: "
+labels: ["car report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only the Renault Scénic E-Tech 87 kWh has been tested on a real car so far. Your report helps make the other
+        models work. **Never paste** your plate, VIN (serial number), address, position, password, key or token.
+
+        Seul le Scénic E-Tech 87 kWh a été essayé sur une vraie voiture. Ton retour aide pour les autres modèles.
+        **Ne colle jamais** ta plaque, ton numéro de série (VIN), ton adresse, ta position, ni mot de passe, clé ou
+        jeton.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      placeholder: "Renault Zoe R135, Dacia Spring, Renault 5 E-Tech..."
+    validations:
+      required: true
+  - type: input
+    id: year
+    attributes:
+      label: Year
+      placeholder: "2022"
+    validations:
+      required: true
+  - type: input
+    id: battery
+    attributes:
+      label: Battery (kWh)
+      placeholder: "52"
+  - type: input
+    id: version
+    attributes:
+      label: Électron libre version
+      placeholder: "0.13.0"
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      options:
+        - label: Battery % and range
+        - label: Plugged in / charging state
+        - label: Mileage
+        - label: Car position (GPS)
+        - label: Charge history
+        - label: Charge limit (read and set)
+        - label: Climate start
+        - label: Climate stop
+        - label: Horn and lights ("Find my car")
+        - label: Profile picked automatically (right battery size)
+  - type: textarea
+    id: details
+    attributes:
+      label: What does not work, or looks wrong
+      description: Wrong values, refused commands, error messages. The relevant part of `chargeplan doctor --poll` helps, checked for personal details first.
+      render: text

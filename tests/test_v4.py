@@ -491,4 +491,7 @@ def test_statut_des_actions_du_scenic(tmp_path):
     assert prov.endpoint_status("soc-levels") == "ok"
     assert prov.endpoint_status("actions/hvac-start") == "ok"
     assert prov.endpoint_status("actions/charge-stop") == "refusé"
-    assert prov.endpoint_status("actions/hvac-stop") == "non documenté"
+    # la table de renault-api bouge d'une version à l'autre (hvac-stop : absent en 0.6.3, « ok » en 0.6.4) :
+    # on n'affirme que des cas stables, et « non documenté » sur un appel inventé
+    assert prov.endpoint_status("actions/hvac-stop") in {"ok", "non documenté"}
+    assert prov.endpoint_status("actions/appel-invente") == "non documenté"

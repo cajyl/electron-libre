@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # ce qui part dans le dépôt public (motifs relatifs à la racine)
 ALLOW = [
     "chargeplan/**", "ios/**", "android/**", "tests/**", "profiles/**", "scripts/export_public.py",
-    "README.md", "README.fr.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE", "docs/API.md", "docs/public/**",
+    "README.md", "README.fr.md", "SECURITY.md", "PRIVACY.md", "CONTRIBUTING.md", "LICENSE", "docs/API.md",
+    "docs/public/**", ".github/**",
     "docs/PROFILS-SOURCES.md",
     "Dockerfile", "docker-compose.yml", ".dockerignore", ".gitignore", "pyproject.toml",
     "config.example.yaml", "mes_prix.example.yaml", "requirements.lock",
@@ -37,6 +38,9 @@ DENY = [
     "android/local.properties", "android/electron.properties", "android/.gradle/**", "android/.kotlin/**",
     "android/build/**", "android/automotive/build/**", "**/__pycache__/**", "**/*.pyc", "**/.DS_Store",
     "**/*.sqlite", "**/*.sqlite-*", "**/xcuserdata/**", "**/*.xcuserstate",
+    # Dependabot ne suit que le dépôt privé : ses mises à jour arrivent au public par l'export, pas par des
+    # demandes de fusion ouvertes là-bas, que personne ne pourrait fusionner sans faire diverger les deux
+    ".github/dependabot.yml",
 ]
 # formes de secrets, cherchées partout en plus des traces personnelles
 SECRETS = [

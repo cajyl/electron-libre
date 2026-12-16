@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work as it should. English or French welcome (français accepté).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a secret or a personal detail**: no API key, device key or token, no password, no address
+        (home, calendar, server URL), no licence plate, no VIN (serial number), no exact GPS position. Read what you
+        paste first and replace such values with `xxx`. A security problem? Do not open an issue: use the private
+        report described in [SECURITY.md](https://github.com/cajyl/electron-libre/blob/main/SECURITY.md).
+
+        **Ne colle jamais de secret ni de donnée personnelle** : ni clé, ni jeton, ni mot de passe, ni adresse
+        (domicile, agenda, serveur), ni plaque, ni numéro de série (VIN), ni position GPS exacte. Relis ce que tu
+        colles et remplace ces valeurs par `xxx`.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release or tag you run (`version` in `pyproject.toml`, or the Git tag), and the iPhone app version if relevant.
+      placeholder: "0.13.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation
+      options:
+        - Docker
+        - pip (Python virtual environment)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: car
+    attributes:
+      label: Car model
+      description: Model, year and battery size. Not the plate, not the VIN.
+      placeholder: "Renault Mégane E-Tech 2023, 60 kWh"
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened
+      description: Steps to reproduce, what you expected, what you got instead.
+      placeholder: |
+        1. ...
+        2. ...
+        Expected: ...
+        Got: ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `chargeplan doctor`
+      description: |
+        Run `chargeplan doctor` (in Docker: `docker compose exec chargeplan chargeplan doctor`) and
+        paste the output. Check it for addresses, places and positions before posting.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (optional)
+      description: The relevant lines only, checked for secrets and personal details.
+      render: text

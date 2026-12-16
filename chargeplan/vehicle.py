@@ -300,7 +300,8 @@ class RenaultProvider:
         """« ok » (documenté pour ce modèle), « refusé » (l'API le refuse) ou « non documenté ».
 
         Lu dans la table de renault-api, sans réseau. « non documenté » : la bibliothèque tenterait
-        l'appel générique, qui peut marcher ou non (le Scénic et `actions/hvac-stop`, le 6/12/2026).
+        l'appel générique, qui peut marcher ou non (le Scénic et `actions/hvac-stop` avec renault-api 0.6.3 ;
+        « ok » depuis 0.6.4, lu le 16/12/2026).
         """
         code = self.model_code()
         if not code:
