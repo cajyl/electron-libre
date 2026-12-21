@@ -14,7 +14,8 @@ dans la voiture (expérimentale) comprises.
 > **Version bêta.** Elle tourne tous les jours sur une seule voiture, un Scénic E-Tech 87 kWh, et nulle part
 > ailleurs pour l'instant : attends-toi à des aspérités, et [dis-nous](https://github.com/cajyl/electron-libre/issues)
 > ce qui casse chez toi. Renault et Dacia d'abord. Une autre marque t'intéresse ? Voir la
-> [feuille de route](#feuille-de-route) : on la construit ensemble.
+> [feuille de route](#feuille-de-route) : on la construit ensemble. L'appli iPhone est sur
+> [TestFlight](https://testflight.apple.com/join/ByDgMtbc).
 
 ## Comment c'est né
 
@@ -79,8 +80,8 @@ Il te faut :
 - une petite machine toujours allumée avec Docker (un NAS, un mini PC, un Raspberry Pi) ;
 - [Tailscale](https://tailscale.com) sur cette machine et sur ton téléphone : c'est lui qui donne au serveur une
   adresse https, nécessaire à l'appli iPhone, qui n'accepte que le https (ton propre proxy HTTPS marche aussi) ;
-- pour l'appli iPhone, un Mac avec Xcode 26 et un iPhone sous iOS 26 : elle se compile soi-même
-  ([ios/README.md](ios/README.md)).
+- pour l'appli iPhone, un iPhone sous iOS 26 : rejoins la bêta publique sur [TestFlight](https://testflight.apple.com/join/ByDgMtbc), ou compile-la
+  toi-même avec un Mac et Xcode 26 ([ios/README.md](ios/README.md)).
 
 ```bash
 git clone https://github.com/cajyl/electron-libre && cd electron-libre
@@ -113,7 +114,7 @@ Puis, dans cet ordre :
 4. **Relie ton iPhone** : **Plus › Appareils › Relier un iPhone**, puis vise le QR code avec l'appareil photo de
    l'iPhone : le téléphone reçoit sa propre clé, tu ne la tapes jamais. Un autre navigateur (un second ordinateur, le
    téléphone d'un proche) se relie par un lien à usage unique : **Relier un navigateur** ; allume « Navigateur
-   principal » pour en avoir un second qui puisse lui aussi relier et retirer des appareils. Pas de Mac pour l'appli
+   principal » pour en avoir un second qui puisse lui aussi relier et retirer des appareils. Pas d'appli
    iPhone ? L'appli web s'installe sur l'écran d'accueil (Safari, Partager, « Sur l'écran d'accueil ») : copie le
    lien de **Relier un navigateur**, ouvre l'appli posée sur l'écran d'accueil et colle-le. Rien à régler pour
    l'adresse : le serveur retient celle par laquelle tu as ouvert l'appli web. Si l'iPhone refuse le QR code
@@ -155,7 +156,8 @@ propre ntfy, fermé par un jeton (service `ntfy` en commentaire dans `docker-com
 Avec l'appli iPhone, les alertes écrites passent toujours par ntfy. Les notifications d'Apple, en plus et
 facultatives, ne portent que la pastille de l'icône (le %), les widgets et les activités en direct tenus à jour appli
 fermée ; il leur faut une équipe Apple payante et ta propre clé APNs (bloc `apns` de `config.example.yaml`,
-[ios/README.md](ios/README.md)).
+[ios/README.md](ios/README.md)). La version TestFlight n'en reçoit pas de ton serveur (seul un serveur qui a la clé de
+l'éditeur pourrait en envoyer) : elle se met à jour à l'ouverture et en arrière-plan.
 
 ## Le calendrier (facultatif)
 
@@ -252,16 +254,17 @@ Puis décommente le service `osrm` de `docker-compose.yml`, écris `services.osr
 - **CarPlay** : pas d'appli CarPlay ; iOS 26 y affiche de lui-même les activités en direct de l'appli iPhone (pas
   encore vu dans une voiture).
 - **Données centrées sur la France** (base nationale des bornes, tarifs, interface en français).
-- Les applis iPhone et voiture ne sont pas encore sur les boutiques : à compiler soi-même pour l'instant
-  ([ios/README.md](ios/README.md), [android/README.md](android/README.md)). L'appli iPhone se compile avec un Mac,
-  Xcode 26, pour un iPhone sous iOS 26, et il lui faut Tailscale (ou une adresse https) entre l'iPhone et le serveur.
+- **Appli iPhone en bêta publique** sur [TestFlight](https://testflight.apple.com/join/ByDgMtbc), pas encore sur l'App Store ; ou à compiler soi-même
+  avec un Mac et Xcode 26 ([ios/README.md](ios/README.md)). Dans les deux cas, il lui faut un iPhone sous iOS 26 et
+  Tailscale (ou une adresse https) entre l'iPhone et le serveur. L'appli de la voiture n'est pas encore sur Google
+  Play : à compiler soi-même ([android/README.md](android/README.md)).
 - **Pas encore d'appli Android pour le téléphone** : l'appli web s'installe sur Android depuis Chrome (*Ajouter à
   l'écran d'accueil*), avec les notifications par l'appli ntfy. Une appli Android native est à venir, comme l'appli
   de la voiture sur Google Play.
 
 ## Feuille de route
 
-- TestFlight puis l'App Store ; l'appli de la voiture par une piste de test Google Play ; CarPlay.
+- L'App Store ; l'appli de la voiture par une piste de test Google Play ; CarPlay.
 - Une appli Android pour le téléphone, avec ses widgets.
 - **D'autres marques** : si tu roules en autre chose et que tu veux qu'elle soit prise en charge, ouvre une issue.
   Je suis partant pour la construire avec toi : il me faudra tes retours et quelques essais sur ta voiture.

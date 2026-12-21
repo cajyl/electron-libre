@@ -13,7 +13,8 @@ charging sessions, climate before you leave, monthly report. Web app, iPhone, Ap
 
 > **Beta.** It runs every day on one car, a Scénic E-Tech 87 kWh, and nowhere else yet: expect rough edges, and
 > [tell us](https://github.com/cajyl/electron-libre/issues) what breaks on yours. Renault and Dacia first. Interested in
-> another brand? See the [roadmap](#roadmap): let's build it together.
+> another brand? See the [roadmap](#roadmap): let's build it together. The iPhone app is on
+> [TestFlight](https://testflight.apple.com/join/ByDgMtbc).
 
 ## How it started
 
@@ -75,8 +76,8 @@ You need:
 - a small always-on machine with Docker (a NAS, a mini PC, a Raspberry Pi);
 - [Tailscale](https://tailscale.com) on that machine and on your phone: it gives the server an https address, which
   the iPhone app requires (it only accepts https; your own HTTPS reverse proxy works too);
-- for the iPhone app, a Mac with Xcode 26 and an iPhone on iOS 26: you build it yourself
-  ([ios/README.md](ios/README.md)).
+- for the iPhone app, an iPhone on iOS 26: join the public beta on [TestFlight](https://testflight.apple.com/join/ByDgMtbc), or build it yourself
+  with a Mac and Xcode 26 ([ios/README.md](ios/README.md)).
 
 ```bash
 git clone https://github.com/cajyl/electron-libre && cd electron-libre
@@ -108,7 +109,7 @@ Then, in this order:
 4. **Pair your iPhone**: **Plus › Appareils › Relier un iPhone**, then point the iPhone's camera at the QR code: the
    phone gets its own key, you never type it. Another browser (a second computer, your partner's phone) gets a
    one-time link from **Relier un navigateur**; turn on « Navigateur principal » to make it a second owner browser,
-   able to pair and remove devices too. No Mac for the iPhone app? The web app installs on the home screen (Safari,
+   able to pair and remove devices too. No iPhone app? The web app installs on the home screen (Safari,
    Share, "Add to Home Screen"): copy the link from **Relier un navigateur**, open the home-screen app and paste it.
    Nothing to set for the address: the server remembers the one you opened the web app with. If the iPhone refuses the QR code ("address not encrypted"), write your server's https address in
    `api.public_url` in `config.yaml`, then `docker compose restart`.
@@ -147,7 +148,9 @@ and in `.env`, `CHARGEPLAN_NTFY_TOKEN`. For the iPhone to get your ntfy's alerts
 
 With the iPhone app, written alerts still go through ntfy. Apple notifications, on top and optional, only carry the
 icon badge (the %), widgets and live activities kept up to date with the app closed; they need a paid Apple team
-and your own APNs key (`apns` block in `config.example.yaml`, [ios/README.md](ios/README.md)).
+and your own APNs key (`apns` block in `config.example.yaml`, [ios/README.md](ios/README.md)). The TestFlight build
+gets none from your server (only a server holding the publisher's key could send them): it refreshes when you open it
+and in the background.
 
 ## Calendar (optional)
 
@@ -239,15 +242,16 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
 - **CarPlay**: no CarPlay app; iOS 26 shows the iPhone app's live activities there by itself (not yet seen in a
   car).
 - **France-centric data** (national charger database, tariffs, French UI).
-- The iPhone and car apps are not on the stores yet: build them yourself for now ([ios/README.md](ios/README.md),
-  [android/README.md](android/README.md)). The iPhone app needs a Mac with Xcode 26, an iPhone on iOS 26, and
-  Tailscale (or an https address) between the iPhone and the server.
+- **iPhone app in public beta** on [TestFlight](https://testflight.apple.com/join/ByDgMtbc), not on the App Store yet; or build it yourself with a Mac
+  and Xcode 26 ([ios/README.md](ios/README.md)). Either way it needs an iPhone on iOS 26 and Tailscale (or an https
+  address) between the iPhone and the server. The car app is not on Google Play yet: build it yourself
+  ([android/README.md](android/README.md)).
 - **No Android phone app yet**: the web app installs on Android from Chrome (*Add to home screen*), with
   notifications through the ntfy app. A native Android app is coming, and so is the car app on Google Play.
 
 ## Roadmap
 
-- TestFlight, then the App Store; the car app through a Google Play test track; CarPlay.
+- The App Store; the car app through a Google Play test track; CarPlay.
 - An Android phone app, with widgets.
 - **Other brands**: if you drive something else and want it supported, open an issue. I'm keen to work with you on
   it: I'll need your feedback and a few test runs on your car.
