@@ -109,7 +109,8 @@ def report(svc, year: int, month: int) -> dict:
         "good": good,
         "bad": bad,
         "overstay_eur": round(overstay_eur, 2),
-        "calibration": stats.calibration_dict(stats.calibrate(svc.con)),
+        "calibration": stats.calibration_dict(
+            stats.calibrate(svc.con, highway_factor=svc.profile.consumption.highway_factor)),
     }
 
 

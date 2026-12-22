@@ -6,7 +6,10 @@ import SwiftUI
 struct TripsView: View {
     @Environment(Store.self) private var store
     @State private var error: String?
-    @Environment(\.openURL) private var openURL
+    /// La feuille ouverte : un nouveau trajet, ou celui qu'on touche.
+    @State private var adding = false
+    @State private var editing: Edited?
+    private struct Edited: Identifiable { let t: TripItem; var id: String { t.row } }
 
     var body: some View {
         NavigationStack {
@@ -14,10 +17,21 @@ struct TripsView: View {
                 Section {
                     if let d = store.trips {
                         if d.trips.isEmpty {
-                            Text("Aucun grand trajet prévu. Ajoute-le dans ton calendrier « Charge Voiture » : je prépare la batterie et le préchauffage.")
+                            Text("Aucun grand trajet prévu. Ajoutes-en un : je te dis quand recharger, et la voiture sera à bonne température au départ.")
                                 .font(.subheadline).foregroundStyle(.secondary)
+                            Button("Ajouter un trajet") { adding = true }
                         } else {
-                            ForEach(d.trips) { TripCard(t: $0) }
+                            ForEach(d.trips, id: \.row) { t in
+                                if t.id != nil || t.uid != nil {
+                                    Button { editing = Edited(t: t) } label: { TripCard(t: t).contentShape(Rectangle()) }
+                                        .buttonStyle(.plain)
+                                        .swipeActions {
+                                            if let id = t.id {
+                                                Button("Supprimer", role: .destructive) { Task { await remove(id) } }
+                                            }
+                                        }
+                                } else { TripCard(t: t) }
+                            }
                         }
                     } else if error == nil {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -25,8 +39,9 @@ struct TripsView: View {
                 } header: {
                     Text("À venir")
                 } footer: {
+                    if let r = remindText { Text(r) }
                     if store.trips?.calendar_connected == true {
-                        Text("Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.")
+                        Text("Ton calendrier « \(store.trips?.calendar_name ?? "Charge Voiture") » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.")
                     }
                 }
                 if let f = store.trips?.forecast, f.points.count > 1 {
@@ -42,16 +57,31 @@ struct TripsView: View {
             }
             .navigationTitle("Trajets")
             .toolbar {
-                if !Server.isDemo, let u = URL(string: Server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/#/trajets") {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { openURL(u) } label: { Image(systemName: "plus") }
-                            .accessibilityLabel("Ajouter un trajet dans l'appli web")
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("Ajouter un trajet")
                 }
+            }
+            .sheet(isPresented: $adding) { TripSheet().environment(store) }
+            .sheet(item: $editing) { e in
+                if e.t.id != nil { TripSheet(trip: e.t).environment(store) } else { EventSheet(trip: e.t).environment(store) }
             }
             .refreshable { await load() }
             .task(id: store.epoch) { await load() }
         }
+    }
+
+    /// Dit sous la liste ce que l'écran d'ajout promet, pour ne pas avoir à y retourner.
+    private var remindText: String? {
+        guard let d = store.trips, !d.trips.isEmpty, let h = d.alerts?.eveText else { return nil }
+        let who = d.trips.allSatisfy { $0.reminded == true } ? "Chaque trajet" : "Un trajet noté ici"
+        return "\(who) t'est rappelé la veille à \(h), même si la batterie suffit."
+    }
+
+    private func remove(_ id: Int) async {
+        store.trips?.trips.removeAll { $0.id == id }  // tout de suite à l'écran
+        do { try await API().deleteTrip(id) } catch { store.toast = error.localizedDescription }
+        await store.tripsChanged()
     }
 
     private func load() async {
@@ -92,10 +122,12 @@ private struct TripCard: View {
             Text(sub.unbreakable).font(.subheadline).foregroundStyle(.secondary)
             if let h = t.headline { Text(h.unbreakable).font(.subheadline) }
             if t.needs_place {
-                Notice(text: "Lieu deviné : précise l'adresse dans l'appli web.", systemImage: "mappin.and.ellipse")
+                Notice(text: t.guess.map { "J'ai supposé « \($0) ». Touche pour préciser l'adresse." } ?? "Lieu deviné. Touche pour préciser l'adresse.",
+                       systemImage: "mappin.and.ellipse").padding(.top, 4)
             }
         }
         .padding(.vertical, 4)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }  // même trait sous une ligne à pictogramme
     }
 
     private var title: String {
@@ -104,7 +136,7 @@ private struct TripCard: View {
 
     private var sub: String {
         var p = [Fmt.when(t.depart).capitalizedFirst]
-        if let d = t.distance_km { p.append("\(Fmt.num(d)) km\(t.round_trip ? " aller-retour" : "")") }
+        if let k = t.kmText { p.append(k) }
         if t.leg == "aller", let n = t.nights { p.append("\(n) nuit\(n > 1 ? "s" : "") sur place") }
         if t.source == "agenda" { p.append("dans ton calendrier") }
         return p.filter { !$0.isEmpty }.joined(separator: ", ")

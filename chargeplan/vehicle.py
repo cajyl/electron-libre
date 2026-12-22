@@ -428,23 +428,6 @@ def history(con, hours: float = 48) -> list[VehicleState]:
             con.execute("SELECT * FROM vehicle_state WHERE ts >= ? ORDER BY ts", (since,))]
 
 
-def observed_consumption(con, usable_kwh: float, days: int = 60, min_km: float = 150) -> float | None:
-    """Conso réelle (kWh/100 km) sur les trajets enregistrés, hors charge."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    rows = con.execute("SELECT soc, mileage_km, plug FROM vehicle_state WHERE ts >= ? AND soc IS NOT NULL "
-                       "AND mileage_km IS NOT NULL ORDER BY ts", (since,)).fetchall()
-    km = kwh = 0.0
-    for a, b in zip(rows, rows[1:]):
-        dkm = b["mileage_km"] - a["mileage_km"]
-        dsoc = a["soc"] - b["soc"]
-        if dkm > 0.5 and dsoc > 0 and not b["plug"] and dkm < 600:
-            km += dkm
-            kwh += dsoc / 100 * usable_kwh
-    if km < min_km:
-        return None
-    return kwh / km * 100
-
-
 def detect_stall(states: list[VehicleState], min_minutes: float = 20, max_kw: float = 1.0) -> bool:
     """Charge bloquée : branchée, censée charger, mais ~0 kW et % qui ne monte pas.
 

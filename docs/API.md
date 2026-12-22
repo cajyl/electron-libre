@@ -8,7 +8,8 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 - Dans `/api/v1`, un champ ne change jamais de nom ni de sens. On peut en ajouter ; en retirer ou en changer le
   sens oblige à ouvrir `/api/v2`.
 - Les routes sans version (`/api/...`) servent l'appli web et peuvent bouger sans prévenir : une appli native ne
-  s'en sert pas.
+  s'en sert pas. Exception depuis le 22/12/2026 : celles que l'iPhone utilise pour tout faire sans navigateur sont
+  promises sous `/api/v1` (voir « Tout faire dans l'appli »).
 - Toutes les routes exigent une clé, en-tête `Authorization: Bearer <clé>` : la clé de l'appareil (donnée par
   `POST /api/v1/pairing/claim` contre le code du QR code ou du lien, ou par `chargeplan device-key`), ou la clé
   principale du serveur. Seuls les navigateurs principaux et la clé principale relient ou retirent des appareils.
@@ -44,11 +45,11 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 | Route | Pour quoi |
 |---|---|
 | `GET /api/v1/glance` | Tout ce qu'un widget, une complication ou l'écran CarPlay affiche, en un appel : batterie, autonomie, branchée, en charge, limite, charge en cours (objectif, heures prévues, heure limite de débranchement), mot du jour, prochain trajet dans les 48 h, meilleure borne favorite à proximité (libre de préférence), météo à la voiture (`weather` : température, libellé, pictogramme, tendance, mini et maxi des 12 h ; ajoutée le 8/12/2026, la voiture ne renvoyant pas la température extérieure). La clim : `car.hvac` est le dernier état brut remonté par la voiture, souvent périmé ; `car.hvac_state` (`on` si l'état a moins de 10 min, `on_stale`, `starting`, `stopping` pour une commande pas encore confirmée, `off`, absent si on ne sait rien), `car.hvac_label` (le même en clair) et `car.hvac_ts` disent ce qu'on peut affirmer (8/12/2026) |
-| `GET /api/v1/vehicle` | Dernier état connu de la voiture (dont sa dernière position, `lat` et `lon`, ajoutées le 7/12/2026 pour la carte de l'iPhone ; aussi dans `glance.car`) |
+| `GET /api/v1/vehicle` | Dernier état connu de la voiture (dont sa dernière position, `lat` et `lon`, ajoutées le 7/12/2026 pour la carte de l'iPhone ; aussi dans `glance.car`, avec `gps_age_min`, l'âge de la position en minutes, ajouté le 21/12/2026 : la voiture l'envoie surtout en se garant) |
 | `GET /api/v1/charge` | La charge en cours, ou `null` |
 | `GET /api/v1/favorites` | Les bornes favorites à proximité, avec les points libres et le prix au kWh pour la voiture, et leurs coordonnées (`lat`, `lon`, ajoutées le 7/12/2026) |
 | `GET /api/v1/chargers/near` | Les bornes autour d'un point (`lat`, `lon` ; la voiture par défaut), les favorites à portée d'abord, puis les meilleures autres pour cette voiture (moins de 3 kW annoncés : écartées, `min_kw`) : coordonnées, rapide ou non, points libres, prix au kWh et coût de la charge jusqu'à 80 %, fiabilité de 0 à 100 avec deux raisons, rang de favorite, ouverte ou non (ajoutée le 7/12/2026 pour l'appli de la voiture) |
-| `GET /api/v1/trips` | Les grands trajets à venir (calendrier « Charge Voiture » et question de la semaine) avec leur verdict et leur phrase, et la batterie prévue sur sept jours (rythme constaté en % par jour, seuil, moment de passer sous le seuil, moment conseillé pour brancher, points de la courbe) ; onglet Trajets de l'iPhone (ajoutée le 7/12/2026) |
+| `GET /api/v1/trips` | Les grands trajets à venir (calendrier « Charge Voiture » et question de la semaine) avec leur verdict et leur phrase, et la batterie prévue sur sept jours (rythme constaté en % par jour, seuil, moment de passer sous le seuil, moment conseillé pour brancher, points de la courbe) ; `calendar_name` : le nom du calendrier relié, pour le retrouver sur le téléphone (22/12/2026) ; `alerts` : ce qui partira vraiment pour un trajet, réglages compris (`ready`, `eve_at` : heure du rappel la veille ou rien, `battery`), et `reminded` par trajet (22/12/2026) ; onglet Trajets de l'iPhone (ajoutée le 7/12/2026) |
 | `GET /api/v1/month?m=AAAA-MM` | Le bilan d'un mois (le mois en cours par défaut) : coût connu (payé, sinon estimé), prix moyen du kWh à la borne, énergie, recharges vues par la voiture, km et conso, conso selon la température, ce qui a bien marché et ce qui a coûté ; même calcul que l'onglet Bilan de l'appli web (ajoutée le 7/12/2026) |
 | `GET /api/v1/notifications` | Les notifications, rangées par thème (`group` : `batterie`, `charge`, `stationnement`, `voiture`), avec leur état (ajoutée le 7/12/2026) |
 | `POST /api/v1/notifications` | Activer ou couper des notifications (`{"fin_charge": false}`) ; renvoie la liste à jour |
@@ -57,7 +58,7 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 | `POST /api/v1/climate/start` | Lancer la clim : la voiture chauffe ou refroidit l'habitacle jusqu'à la température (`{"temperature": 21}` facultatif). Les applis ne la lancent jamais d'un seul toucher : une feuille ou une question la confirme |
 | `GET /api/v1/climate` | La clim avant les départs (8/12/2026) : le mode auto (`auto`), les seuils (`heat_below_c`, `cool_above_c`), les lancements prévus (`planned` : titre, départ, heure de lancement, raison, température, noté à la main ou non) et les départs notés à la main |
 | `POST /api/v1/climate/auto` | `{"on": true}` : préparer la voiture avant chaque départ connu (calendrier, trajets) ; coupé, les lancements prévus pour eux sont annulés, les départs notés à la main restent |
-| `POST /api/v1/climate/departure` | `{"at": "08:10", "temperature": 21}` : « Je pars à », toujours préparé si le temps le demande ; répond une phrase (« Clim lancée à 7 h 50 pour ton départ de 8 h 10 (2 °C dehors), 21 °C visés ») et le plan |
+| `POST /api/v1/climate/departure` | `{"at": "08:10", "temperature": 21}` : « Je pars à », toujours préparé si le temps le demande ; répond une phrase (« Clim lancée à 7 h 50 pour ton départ de 8 h 10 (2 °C dehors), 21 °C visés ») et le plan. Départ trop proche pour le temps voulu (5 à 20 min) : lancée tout de suite (22/12/2026) |
 | `DELETE /api/v1/climate/departure/{id}` | Retirer un départ noté |
 | `POST /api/v1/climate/skip` | `{"key": "..."}` : « Pas cette fois » pour un lancement prévu |
 | `POST /api/v1/climate/stop` | Arrêter la clim (ajouté le 8/12/2026 ; 409 si le fournisseur ne sait pas, 502 si la voiture refuse) |
@@ -68,6 +69,32 @@ Pour l'appli iPhone et ses widgets, l'Apple Watch, CarPlay et l'appli de la voit
 | `POST /api/v1/push/activity` | `{"kind": "trip", "activity_id": "...", "token": "..."}` : le jeton d'une activité en cours, pour la tenir à jour ; sans `token`, elle s'est terminée sur l'iPhone |
 | `GET /api/v1/settings`, `POST /api/v1/settings` | Le rythme des relevés (10/12/2026) : `poll_driving` (relevé serré quand la voiture est éveillée, réglable), les rythmes (`repos` 30 min, `branchee` 10, `eveillee` 5, `maintenant`), `awake`, `moving`, `quota_hits` (refus de Renault pour excès de demandes) |
 | `POST /api/v1/vehicle/awake` | `{"minutes": 30}` : « Je prends la voiture », relevés toutes les 5 min pendant ce temps (raccourci de l'iPhone, automatisation « quand CarPlay se connecte ») |
+
+### Tout faire dans l'appli (22/12/2026)
+
+Les mêmes routes que l'appli web, à la même forme, sous `/api/v1` (liste `APP_ROUTES` de `chargeplan/api.py`) :
+
+| Route | Pour quoi |
+|---|---|
+| `POST /api/v1/planned`, `PUT` et `DELETE /api/v1/planned/{id}` | Noter, changer, retirer un trajet : `{"where": "Ski", "day": "2026-12-23", "time": "08:30", "round_trip": true}`. Avec `lat`, `lon` et `address` (un lieu choisi dans une liste), rien n'est cherché ; sans eux, `where` est cherché (404 si introuvable). Un jour passé ou à plus d'un an : 422 avec la phrase à afficher. Rend le trajet avec son `id`. Pour le copier dans le calendrier suivi, écrire dans la description de l'événement « Trajet ajouté depuis Électron libre (n° `id`) », suivi de « , aller-retour » s'il y a lieu : l'heure est alors celle du départ, et le trajet n'est compté qu'une fois |
+| `POST /api/v1/agenda/place` | Le lieu d'un événement du calendrier (`uid`, `where` : une adresse ou « lat,lon », `address` : ce qui s'affiche) ; `ignore` pour ne plus en faire un trajet |
+| `GET` et `POST /api/v1/places`, `DELETE /api/v1/places/{nom}` | Mes lieux |
+| `GET /api/v1/my-tariffs`, `GET`, `POST` et `DELETE /api/v1/my-tariff/{id_station}` | Le tarif lu sur une borne : lire, enregistrer, effacer |
+| `POST /api/v1/favorites`, `DELETE /api/v1/favorites/{id_station}`, `POST /api/v1/checkins` | Le rang d'une borne favorite ; « tu es devant ? » : elle marche, puissance faible, en panne, n'existe plus |
+| `/api/v1/parking` (`/snooze`, `/pause`, `/resume`, `/settings`), `/api/v1/reminders` (`/snooze`, `/off`) | Le stationnement et le report d'un rappel |
+| `/api/v1/session/remind`, `/milestones`, `/curve` | Le rappel de débranchement (à l'objectif, dans un moment, à une heure, aucun) et la courbe de la charge |
+| `/api/v1/vehicle/info`, `/api/v1/prefs` | La fiche de la voiture (plaque et numéro de série : jamais ailleurs que sur ton serveur), son petit nom, depuis quand elle est à toi |
+| `POST /api/v1/charges/annotate` | Où s'est passée une recharge et ce que tu as payé |
+
+Champs ajoutés le même jour : `trips[]` (`id`, `uid`, `guess`, `place`, `address`, `lat`, `lon`, `needs_place`),
+`charge` (`id`, `remind`, `remind_at`), `month.charges[]` (`id_station`, `station_source`, `est_eur`), et dans
+`settings`, `app_links` : les boutons et le toucher des notifications ouvrent l'appli de l'iPhone
+(`electronlibre://open?path=<chemin de la page web>`) plutôt que le navigateur. `null` : jamais choisi, donc le
+navigateur ; l'appli l'allume à son premier lancement, et Plus › Notifications permet de revenir en arrière.
+`trips[].distance_km` est la distance d'**un aller**, même quand `round_trip` est vrai. `glance.favorite` saute une
+borne que tu as dite en panne ou démontée.
+
+Relier ou retirer un appareil reste réservé à l'appli web (navigateur principal).
 
 Hors v1, pour l'appli web seulement (peut bouger) : `POST /api/vehicle/poll` (bouton Actualiser) relève la voiture
 tout de suite ; si Renault refuse ou ne répond pas, 502 avec la phrase à afficher (la même que `health.text`) ; une

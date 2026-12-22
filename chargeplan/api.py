@@ -36,16 +36,24 @@ class PlaceIn(BaseModel):
     aliases: list[str] = []
 
 
-class TripIn(BaseModel):
-    where: str
-    day: str  # AAAA-MM-JJ
-    slot: str = "matin"
-    round_trip: bool = False
-    title: str | None = None
-
-
 HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"   # « 08:00 » : rien d'autre n'entre dans une heure (ni dans la page)
 DAY = r"^\d{4}-\d{2}-\d{2}"
+
+
+class TripIn(BaseModel):
+    where: str = Field(..., max_length=200)
+    day: str = Field(..., max_length=10)  # AAAA-MM-JJ
+    slot: str = "matin"
+    time: str | None = Field(None, pattern=HHMM)   # l'heure exacte ; sinon celle du créneau
+    round_trip: bool = False
+    title: str | None = Field(None, max_length=120)
+    # un lieu déjà choisi sur la carte ou dans une liste : `where` est alors son nom, rien n'est géocodé
+    address: str | None = Field(None, max_length=200)
+    lat: float | None = Field(None, ge=-90, le=90)
+    lon: float | None = Field(None, ge=-180, le=180)
+
+    def args(self) -> tuple:
+        return (self.where, self.day, self.slot, self.round_trip, self.title, self.time, self.address, self.lat, self.lon)
 
 
 class TariffIn(BaseModel):
@@ -102,7 +110,8 @@ class ParkingIn(BaseModel):
 
 class AgendaPlaceIn(BaseModel):
     uid: str
-    where: str | None = None
+    where: str | None = Field(None, max_length=200)     # une adresse, ou « lat,lon » d'un lieu choisi
+    address: str | None = Field(None, max_length=200)   # ce qu'on affiche quand `where` est un point
     ignore: bool = False
 
 
@@ -128,6 +137,11 @@ class CheckinIn(BaseModel):
     id_pdc: str | None = None  # une seule prise de la station
 
 
+APP_ROUTES = ("/api/planned", "/api/places", "/api/agenda/place", "/api/my-tariff", "/api/parking", "/api/prefs",
+              "/api/vehicle/info", "/api/charges/annotate", "/api/favorites", "/api/checkins", "/api/reminders",
+              "/api/session/")
+
+
 def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -145,6 +159,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     if not a.get("public_url") and db.get_meta(svc.con, "public_url:auto"):
         # l'adresse https apprise du navigateur principal (voir api_v1.learn_origin)
         a["public_url"], a["_public_url_auto"] = db.get_meta(svc.con, "public_url:auto"), True
+    a["_app_links"] = notify.app_links(svc.con)   # les boutons des notifications ouvrent-ils l'appli de l'iPhone ?
     app.add_middleware(security.BodyLimit)
     local_ok = bool(a.get("local_without_key"))
     local_names = security.LOCAL_NAMES | {str(x).lower() for x in (a.get("local_names") or [])}
@@ -352,6 +367,24 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
                 raise HTTPException(400, "date invalide") from e
         return svc.set_parking(p.end, p.zone, p.price_eur)
 
+    # rappel du renouvellement (20/12/2026) : « pas payé, rappelle-moi dans X jours », pause, reprise ; paramètres
+    # dans l'adresse, pour que le bouton signé de la notification puisse les porter
+    @app.post("/api/parking/snooze", dependencies=[Depends(auth)])
+    async def parking_snooze(days: int | None = Query(None, ge=1, le=62),
+                             until: str | None = Query(None, pattern=DAY, max_length=10)):
+        try:
+            return svc.snooze_parking(days, until)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/parking/pause", dependencies=[Depends(auth)])
+    async def parking_pause():
+        return svc.pause_parking(True)
+
+    @app.post("/api/parking/resume", dependencies=[Depends(auth)])
+    async def parking_resume():
+        return svc.pause_parking(False)
+
     @app.post("/api/parking/settings", dependencies=[Depends(auth)])
     async def parking_settings(p: ParkingSettingsIn):
         try:
@@ -362,7 +395,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @app.post("/api/agenda/place", dependencies=[Depends(auth)])
     async def agenda_place(a: AgendaPlaceIn):
         try:
-            return svc.set_agenda_override(a.uid, a.where, a.ignore)
+            return svc.set_agenda_override(a.uid, a.where, a.ignore, a.address)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
@@ -677,11 +710,24 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.post("/api/planned", dependencies=[Depends(auth)])
     async def add_planned(t: TripIn):
-        svc.invalidate_trips()
         try:
-            return weekly.add_trip(svc, t.where, t.day, t.slot, t.round_trip, t.title)
+            return weekly.add_trip(svc, *t.args())
+        except weekly.BadTrip as e:
+            raise HTTPException(422, str(e)) from e
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+
+    @app.put("/api/planned/{pid}", dependencies=[Depends(auth)])
+    async def change_planned(pid: int, t: TripIn):
+        try:
+            r = weekly.update_trip(svc, pid, *t.args())
+        except weekly.BadTrip as e:
+            raise HTTPException(422, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        if r is None:
+            raise HTTPException(404, "ce trajet n'existe plus")
+        return r
 
     @app.delete("/api/planned/{pid}", dependencies=[Depends(auth)])
     async def del_planned(pid: int):
@@ -789,4 +835,12 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         kinds = ("statique", "dynamique", "tarifs") if kind == "all" else (kind,)
         return await svc.refresh_chargers_async(kinds)
 
+    # ---- le contrat des applis (22/12/2026 : « je veux tout faire dans l'app ») : ces routes de l'appli web sont
+    # promises telles quelles sous /api/v1 (docs/API.md), pour que l'iPhone n'ouvre plus le navigateur
+    known = {(r.path, m) for r in app.routes for m in getattr(r, "methods", None) or ()}
+    for r in [r for r in app.routes if getattr(r, "path", "").startswith(APP_ROUTES)]:
+        if any(("/api/v1" + r.path[4:], m) in known for m in r.methods):
+            continue   # déjà dans le contrat, sous sa propre forme (GET /api/v1/favorites)
+        app.add_api_route("/api/v1" + r.path[4:], r.endpoint, methods=list(r.methods), dependencies=r.dependencies,
+                          tags=["v1"], name="v1_" + r.name)
     return app

@@ -284,7 +284,7 @@ def main(argv=None):
         from .energy import fr, quand
         when = quand(datetime.fromisoformat(st.ts).astimezone(svc.tz), date=True) if st else "jamais"
         print(f"{svc.profile.name} : {fr(soc, 0) if soc is not None else '?'} % (relevé {when})")
-        print(f"conso de référence {fr(svc.profile.consumption.reference_kwh_100)} kWh/100, mesurée : "
+        print(f"conso de référence {fr(svc.profile.consumption.reference_kwh_100)} kWh/100, mesurée (ramenée au temps doux, usage mixte) : "
               f"{fr(obs) if obs else 'pas encore assez de données'}")
     elif args.cmd == "sources":
         from .irve import resolve_sources

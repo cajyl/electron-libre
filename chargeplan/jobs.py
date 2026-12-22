@@ -139,6 +139,7 @@ async def run_jobs(svc: Service):
         _every("agenda", lambda: 2 * 3600, svc.check_agenda_and_alert),
         _every("rappels", lambda: 60, svc.reminders_tick),
         _every("semaine", lambda: 15 * 60, svc.weekly_tick),
+        _every("veille", lambda: 5 * 60, svc.eve_tick),
         _every("soir", lambda: 5 * 60, svc.evening_tick),
         _every("stationnement", lambda: 10 * 60, svc.parking_tick),
         _every("confort", lambda: 5 * 60, svc.comfort_tick),

@@ -13,8 +13,12 @@ analytics or crash-reporting library.
 - **The iPhone and Apple Watch app** shows what **your** server sends it, at the address you give it, with a key
   specific to your iPhone, kept in the iOS keychain. It keeps a copy of the latest summary on the iPhone (for the
   widgets and the watch) and writes nothing anywhere else. The watch only talks to the iPhone. The chargers map is
-  Apple's (Maps), which receives the area shown. "Go there" opens Apple Maps with the position of the charger (or of the car, to walk back to it), only when
-  you tap it.
+  Apple's (Maps), which receives the area shown. When you type an address to add a trip or a place, what you type goes
+  to Apple Maps for suggestions; the one you pick is then kept on your server only. "Go there" opens Apple Maps with the position of the charger (or of the car, to walk back to it), and "See on Google
+  Maps" opens Google Maps with the position of the car, only when you tap them. "Add to calendar" is
+  optional. If you allow access to your calendars, the app reads their list (names and accounts), never their events, to
+  put the trip straight into the one you choose; nothing about them is sent anywhere. If you refuse, it opens the event
+  form of iOS, already filled in, and cannot read your calendars.
 - If you allow notifications, the app gives your server the iPhone's Apple notification token, kept on your
   server.
 - **Your server's web app** loads its map tiles from OpenStreetMap and the Leaflet library from cdnjs (Cloudflare),
@@ -45,8 +49,12 @@ applis ne contiennent de bibliothèque de statistiques ou de rapports de plantag
 - **L'appli iPhone et Apple Watch** affiche ce que lui envoie **ton** serveur, à l'adresse que tu lui donnes, avec
   une clé propre à ton iPhone, gardée dans le trousseau d'iOS. Elle garde sur l'iPhone une copie du dernier résumé
   (pour les widgets et la montre) et n'écrit rien ailleurs. La montre ne parle qu'à l'iPhone. Sa carte des bornes est
-  celle d'Apple (Plans), qui reçoit la zone affichée. « Y aller » ouvre Plans vers la borne (ou vers la voiture, à pied), seulement
-  quand tu le touches.
+  celle d'Apple (Plans), qui reçoit la zone affichée. Quand tu tapes une adresse pour noter un trajet ou un lieu, ce que
+  tu tapes part vers Plans, qui propose des adresses ; celle que tu choisis n'est ensuite gardée que sur ton serveur. « Y aller » ouvre Plans vers la borne (ou vers la voiture, à pied), et
+  « Voir sur Google Maps » ouvre Google Maps sur la position de la voiture, seulement quand tu les touches. « Ajouter au
+  calendrier » est facultatif. Si tu autorises l'accès à tes calendriers, l'appli en lit la liste (noms et comptes),
+  jamais les événements, pour poser le trajet directement dans celui que tu choisis ; rien n'en est envoyé nulle part. Si
+  tu refuses, elle ouvre la fiche d'événement d'iOS, déjà remplie, et ne peut pas lire tes calendriers.
 - Si tu acceptes les notifications, l'appli donne à ton serveur le jeton de notification d'Apple de l'iPhone, gardé
   sur ton serveur.
 - **L'appli web** de ton serveur charge sa carte depuis OpenStreetMap et la bibliothèque Leaflet depuis cdnjs

@@ -143,6 +143,8 @@ enum APIError: LocalizedError {
         switch self {
         case .badURL: return "Adresse du serveur invalide."
         case .unauthorized: return "Ton serveur ne reconnaît pas cet iPhone. Relie-le de nouveau : appli web, Plus, Appareils."
+        // une route que le serveur ne connaît pas (« Not Found », « Method Not Allowed ») : il date d'avant l'appli
+        case .http(404, "Not Found"), .http(405, _): return "Ton serveur est plus ancien que l'appli. Mets-le à jour pour faire ça ici."
         case .http(let code, let detail): return detail ?? "Le serveur a répondu \(code)."
         case .offline(let why): return "Serveur injoignable (\(why)). Tailscale est-il actif ?"
         }
@@ -166,6 +168,8 @@ struct ServerSettings: Codable, Equatable {
     var awake: Bool
     var moving: Bool
     var quota_hits: Int
+    /// Les boutons des notifications ouvrent l'appli (nil : jamais choisi, ou serveur plus ancien).
+    var app_links: Bool? = nil
 }
 
 struct API {
@@ -265,11 +269,12 @@ struct API {
         _ = try await send(try request("/api/v1/push/activity", method: "POST", body: body))
     }
 
-    func settings(pollDriving: Bool? = nil) async throws -> ServerSettings {
+    func settings(pollDriving: Bool? = nil, appLinks: Bool? = nil) async throws -> ServerSettings {
         if demo { return ServerSettings(poll_driving: true, poll_minutes: ["repos": 30, "branchee": 10, "eveillee": 5], awake: false, moving: false, quota_hits: 0) }
-        let r = pollDriving.map { try? request("/api/v1/settings", method: "POST", body: ["poll_driving": $0]) }
-            ?? (try? request("/api/v1/settings"))
-        guard let r else { throw APIError.badURL }
+        var body: [String: Any] = [:]
+        if let pollDriving { body["poll_driving"] = pollDriving }
+        if let appLinks { body["app_links"] = appLinks }
+        let r = try body.isEmpty ? request("/api/v1/settings") : request("/api/v1/settings", method: "POST", body: body)
         return try JSONDecoder().decode(ServerSettings.self, from: try await send(r))
     }
 

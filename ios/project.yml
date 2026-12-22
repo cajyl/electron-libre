@@ -48,6 +48,8 @@ targets:
           - CFBundleURLName: $(EL_BUNDLE_ID).pair
             CFBundleURLSchemes: [electronlibre]
         NSCameraUsageDescription: "Pour lire le QR code de ton serveur et relier cet iPhone."
+        # facultatif, demandé à la première case cochée : sans lui, la fiche d'événement d'iOS prend le relais
+        NSCalendarsFullAccessUsageDescription: "Pour poser tes trajets directement dans ton calendrier de la voiture. L'appli ne lit que la liste de tes calendriers, jamais leurs événements."
         NSFaceIDUsageDescription: "Pour verrouiller Électron libre : l'appli lance la clim et fait klaxonner la voiture."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

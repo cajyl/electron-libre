@@ -74,13 +74,53 @@ def advise_evening(x: datetime, now: datetime) -> datetime:
 
 
 # ---------------------------------------------------------------- rythme de consommation
-def daily_rate(con, now: datetime, days: int = 60, min_span_days: float = 10) -> dict | None:
-    """% de batterie consommés par jour, d'après l'historique des charges de la voiture.
+BIG_DAY_KM = 80   # une journée de grand trajet, au moins
+BIG_DAY_X = 3     # et trois fois une journée ordinaire : qui fait 100 km tous les jours garde son rythme
 
-    Sur la fenêtre [début de la première charge retenue, dernier relevé] :
+
+def ordinary_rate(con, now: datetime, days: int = 28, min_days: float = 5) -> dict | None:
+    """% de batterie consommés un jour ordinaire, d'après les relevés, journées de grand trajet à part.
+
+    Les grands trajets à venir sont comptés un par un dans la prévision : les laisser aussi dans le rythme les
+    comptait deux fois (21/12/2026 : 9,4 % par jour annoncés pour 3 % réels, 0 % prévu à 7 jours pour 63 % relevés).
+    Les trous de relevés (serveur arrêté) ne comptent ni en % ni en jours. None : pas encore assez de relevés."""
+    since = (now - timedelta(days=days)).astimezone(timezone.utc).isoformat()
+    until = now.astimezone(timezone.utc).isoformat()
+    rows = con.execute("SELECT ts, soc, mileage_km, plug FROM vehicle_state WHERE ts >= ? AND ts <= ? "
+                       "AND soc IS NOT NULL ORDER BY ts", (since, until)).fetchall()
+    per_day: dict = {}
+    odo = rows[0]["mileage_km"] if rows else None  # le dernier kilométrage connu : un relevé peut arriver sans
+    for a, b in zip(rows, rows[1:]):
+        km = max(0.0, b["mileage_km"] - odo) if odo is not None and b["mileage_km"] is not None else 0.0
+        odo = b["mileage_km"] if b["mileage_km"] is not None else odo
+        t = _utc(b["ts"]).astimezone(now.tzinfo)
+        span = (t - _utc(a["ts"])).total_seconds() / 86400
+        if span > 0.5:
+            continue
+        d = per_day.setdefault(t.date(), {"span": 0.0, "drop": 0.0, "km": 0.0})
+        d["span"] += span
+        d["km"] += km
+        if not a["plug"] and not b["plug"]:
+            d["drop"] += a["soc"] - b["soc"]
+    driven = sorted(d["km"] for d in per_day.values() if d["km"] >= 1)
+    big = max(BIG_DAY_KM, BIG_DAY_X * driven[len(driven) // 2]) if driven else BIG_DAY_KM
+    kept = [d for d in per_day.values() if d["km"] < big]
+    span, used = sum(d["span"] for d in kept), sum(d["drop"] for d in kept)
+    if span < min_days or used <= 0:
+        return None
+    return {"pct_day": round(used / span, 1), "days": round(span), "charges": 0, "ordinary": True}
+
+
+def daily_rate(con, now: datetime, days: int = 60, min_span_days: float = 10) -> dict | None:
+    """% de batterie consommés par jour : un jour ordinaire d'après les relevés, sinon l'historique des charges.
+
+    Sans assez de relevés (les premiers jours d'un serveur), sur la fenêtre [début de la première charge retenue, dernier relevé] :
     consommé = % ajoutés par les charges + % au début de la première charge - % du dernier relevé.
     Exact si aucune charge ne manque à l'historique (Renault en garde 6 mois).
     """
+    seen = ordinary_rate(con, now)
+    if seen:
+        return seen
     since = (now - timedelta(days=days)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     mine = owned_since(con)
     if mine and mine > since[:10]:
@@ -175,17 +215,21 @@ def forecast(svc, now: datetime | None = None, days: int = 7, trips: list[dict] 
                              "reason": f"sous {FLOOR_PCT:.0f} % {moment(x, now)}"}
         soc, t = at(t, soc, when), when
         if kind == "trip":
-            before = soc
+            before = soc = max(0.0, soc)  # une batterie ne descend pas sous zéro : elle aura été rechargée d'ici là
+            # plus de 100 % : le trajet dépasse une charge, on part pleine et on s'arrête en route
+            need, stop = min(100, round(ev["needed"])), ev["needed"] > 100
+            enough = before >= (99 if stop else ev["needed"])
             out_trips.append({"t": when.isoformat(timespec="minutes"), "title": ev["title"],
-                              "soc_before": round(before, 1), "soc_needed": round(ev["needed"]),
-                              "km": round(ev["km"]), "ok": before >= ev["needed"]})
-            if charge_by is None and before < ev["needed"]:
-                charge_by = {"t": when.isoformat(timespec="minutes"), "soc": round(ev["needed"]),
+                              "soc_before": round(before, 1), "soc_needed": need, "stop": stop,
+                              "km": round(ev["km"]), "ok": enough})
+            if charge_by is None and not enough:
+                charge_by = {"t": when.isoformat(timespec="minutes"), "soc": need,
                              "advise": advise_evening(when, now).isoformat(timespec="minutes"),
-                             "reason": f"pour {ev['title']}, il faut {ev['needed']:.0f} % au départ"}
+                             "reason": f"pour {ev['title']}, il faut {need} % au départ" + (" et un arrêt en route" if stop else "")}
             points.append({"t": when.isoformat(timespec="minutes"), "soc": round(before, 1), "kind": "trip",
                            "label": ev["title"]})
-            soc = max(0.0, soc - ev["used"])
+            # un trajet prend la place d'une journée ordinaire (déjà comptée dans le rythme), il ne s'y ajoute pas
+            soc = max(0.0, soc - max(0.0, ev["used"] - r))
             points.append({"t": when.isoformat(timespec="minutes"), "soc": round(soc, 1), "kind": "after"})
         else:
             points.append({"t": when.isoformat(timespec="minutes"), "soc": round(max(0.0, soc), 1), "kind": "day"})
@@ -204,8 +248,9 @@ def forecast(svc, now: datetime | None = None, days: int = 7, trips: list[dict] 
         "rate": rate, "rate_kwh_day": round(r * svc.profile.usable_kwh / 100, 1) if rate else None,
         "floor": FLOOR_PCT, "points": points, "days": days_out, "trips": out_trips,
         "charge_by": charge_by, "later": later, "note": note,
-        "basis": (f"à ton rythme des {rate['days']} derniers jours ({rate['pct_day']:.1f} % par jour, "
-                  f"d'après {rate['charges']} charges)".replace(".", ",") if rate
+        "basis": ((f"à ton rythme des {rate['days']} derniers jours ({rate['pct_day']:.1f} % par jour, "
+                  + ("grands trajets à part)" if rate.get("ordinary") else f"d'après {rate['charges']} charges)")
+                  ).replace(".", ",") if rate
                   else "pas assez d'historique de charges pour connaître ton rythme"),
     }
 
@@ -289,8 +334,11 @@ def brief(svc, now: datetime | None = None) -> dict:
             when = datetime.fromisoformat(nxt_trip["t"]).astimezone(svc.tz)
             tone = "warn"
             title = f"Recharge avant {nxt_trip['title']}, {day_name(when, now)}."
-            detail = (f"Il te faudra {nxt_trip['soc_needed']} % au départ, "
-                      f"tu en aurais environ {nxt_trip['soc_before']:.0f} %.")
+            left = nxt_trip["soc_before"]
+            detail = (f"Il te faudra {nxt_trip['soc_needed']} % au départ"
+                      + (" et un arrêt en route" if nxt_trip["stop"] else "")
+                      + (f", tu en aurais environ {left:.0f} %." if left >= FLOOR_PCT
+                         else ". D'ici là, la batterie sera presque vide."))
         elif cb:
             eve = datetime.fromisoformat(cb["advise"]).astimezone(svc.tz)
             soon = (eve.date() - now.date()).days <= 1
@@ -459,4 +507,4 @@ def set_notif_prefs(con, changes: dict[str, bool]) -> dict[str, bool]:
     return cur
 
 
-__all__ = ["daily_rate", "forecast", "brief", "charge_curve", "get_prefs", "set_prefs", "FLOOR_PCT", "PAINTS"]
+__all__ = ["daily_rate", "ordinary_rate", "forecast", "brief", "charge_curve", "get_prefs", "set_prefs", "FLOOR_PCT", "PAINTS"]

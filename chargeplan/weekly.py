@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, time, timedelta, timezone
 
-from . import notify, patterns
+from . import db, notify, nudges, patterns
 from .patterns import DAYS_FR, norm
 
 SLOTS = {"matin": time(8, 0), "midi": time(12, 0), "après-midi": time(14, 0), "soir": time(18, 0)}
@@ -221,27 +221,80 @@ def save_place(svc, name: str, address: str | None = None, lat: float | None = N
     return find_place(svc, name)
 
 
-def add_trip(svc, where: str, day: str, slot: str = "matin", round_trip: bool = False,
-             title: str | None = None) -> dict:
-    """`where` : un lieu nommé (« chalet »), une adresse ou « lat,lon ». `day` : AAAA-MM-JJ."""
-    p = find_place(svc, where)
+HORIZON_DAYS = 365   # un an (22/12/2026, 45 jours avant : trop court pour des vacances). La liste des trajets va
+#                      jusque-là : un départ plus lointain serait noté sans jamais se voir
+ASKED_DAYS = 8       # les jours que propose la question de la semaine
+
+
+class BadTrip(ValueError):
+    """Départ impossible (déjà passé, trop lointain, date illisible) ; un lieu introuvable reste un ValueError."""
+
+
+def _trip_fields(svc, where: str, day: str, slot: str, at: str | None, title: str | None, address: str | None,
+                 lat: float | None, lon: float | None) -> dict:
+    """Le lieu et l'heure d'un trajet noté, vérifiés avant d'écrire quoi que ce soit."""
+    where = (where or "").strip()
+    if not where:
+        raise BadTrip("indique où tu vas")
+    if (lat is None) != (lon is None):
+        raise BadTrip("lat et lon vont ensemble")
+    p = None if lat is not None else find_place(svc, where)
     if p:
-        lat, lon, address, place = p["lat"], p["lon"], p["address"], p["name"]
-    else:
+        lat, lon, address, where = p["lat"], p["lon"], p["address"], p["name"]
+    elif lat is None:
         g = svc.geocode_fn(where)
         if not g:
             raise ValueError(f"lieu inconnu : {where}. Enregistre-le d'abord avec son adresse.")
-        lat, lon, address, place = g[0], g[1], g[2], where
-    d = datetime.fromisoformat(day).date()
-    depart = datetime.combine(d, SLOTS.get(slot, SLOTS["matin"]), tzinfo=svc.tz)
-    cur = svc.con.execute(
-        "INSERT INTO planned_trip(title, place, address, lat, lon, depart_ts, round_trip, source, created_ts) "
-        "VALUES(?,?,?,?,?,?,?,?,?)",
-        (title or place, place, address, lat, lon, depart.isoformat(), int(round_trip), "semaine",
-         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        lat, lon, address = g[0], g[1], g[2]
+    try:
+        d = datetime.fromisoformat(day).date()
+        t = time.fromisoformat(at) if at else SLOTS.get(slot, SLOTS["matin"])
+    except ValueError as e:
+        raise BadTrip("date attendue au format AAAA-MM-JJ, heure au format HH:MM") from e
+    depart = datetime.combine(d, t, tzinfo=svc.tz)
+    now = datetime.now(svc.tz)
+    if depart < now:
+        raise BadTrip("ce départ est déjà passé")
+    if depart > now + timedelta(days=HORIZON_DAYS):
+        raise BadTrip("trop loin : un trajet se note jusqu'à un an à l'avance")
+    return {"title": (title or "").strip() or where, "place": where, "address": address or where, "lat": lat, "lon": lon,
+            "depart_ts": depart.isoformat()}
+
+
+def add_trip(svc, where: str, day: str, slot: str = "matin", round_trip: bool = False, title: str | None = None,
+             at: str | None = None, address: str | None = None, lat: float | None = None,
+             lon: float | None = None) -> dict:
+    """`where` : un lieu nommé (« chalet »), une adresse ou « lat,lon » ; avec `lat` et `lon`, un lieu déjà choisi sur la
+    carte, dont `where` est le nom. `day` : AAAA-MM-JJ. `at` : l'heure exacte (HH:MM), sinon celle du créneau `slot`."""
+    f = _trip_fields(svc, where, day, slot, at, title, address, lat, lon)
+    # un numéro ne ressert jamais : la copie d'un trajet dans le calendrier le cite (agenda._FROM_APP)
+    pid = 1 + max(int(db.get_meta(svc.con, "planned:last_id") or 0),
+                  svc.con.execute("SELECT coalesce(max(id), 0) FROM planned_trip").fetchone()[0])
+    svc.con.execute(
+        "INSERT INTO planned_trip(id, title, place, address, lat, lon, depart_ts, round_trip, source, created_ts) "
+        "VALUES(:pid, :title, :place, :address, :lat, :lon, :depart_ts, :rt, 'semaine', :created)",
+        {**f, "pid": pid, "rt": int(round_trip), "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    db.set_meta(svc.con, "planned:last_id", str(pid))  # valide aussi l'ajout
+    svc.invalidate_trips()
+    if datetime.fromisoformat(f["depart_ts"]) < datetime.now(svc.tz) + timedelta(days=ASKED_DAYS + 1):
+        mark_answered(svc)  # des vacances notées des mois à l'avance ne répondent pas à la question de cette semaine
+    return dict(svc.con.execute("SELECT * FROM planned_trip WHERE id=?", (pid,)).fetchone())
+
+
+def update_trip(svc, pid: int, where: str, day: str, slot: str = "matin", round_trip: bool = False,
+                title: str | None = None, at: str | None = None, address: str | None = None,
+                lat: float | None = None, lon: float | None = None) -> dict | None:
+    """Remplace un trajet noté (None : il n'existe plus)."""
+    if not svc.con.execute("SELECT 1 FROM planned_trip WHERE id=?", (pid,)).fetchone():
+        return None
+    f = _trip_fields(svc, where, day, slot, at, title, address, lat, lon)
+    svc.con.execute("UPDATE planned_trip SET title=:title, place=:place, address=:address, lat=:lat, lon=:lon, "
+                    "depart_ts=:depart_ts, round_trip=:rt, created_ts=:now WHERE id=:pid",
+                    {**f, "rt": int(round_trip), "pid": pid,  # noté ou changé à l'instant : pas de rappel dans la minute
+                     "now": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     svc.con.commit()
-    mark_answered(svc)
-    return dict(svc.con.execute("SELECT * FROM planned_trip WHERE id=?", (cur.lastrowid,)).fetchone())
+    svc.invalidate_trips()
+    return dict(svc.con.execute("SELECT * FROM planned_trip WHERE id=?", (pid,)).fetchone())
 
 
 def week_view(svc, now: datetime | None = None) -> dict:
@@ -250,7 +303,7 @@ def week_view(svc, now: datetime | None = None) -> dict:
     home = svc.home_place()
     homec = (home.lat, home.lon) if home else None
     days = []
-    for i in range(1, 9):
+    for i in range(1, ASKED_DAYS + 1):
         d = (now + timedelta(days=i)).date()
         days.append({"date": d.isoformat(), "label": f"{DAYS_FR[d.weekday()]} {d.day}"})
     places = [dict(r) for r in svc.con.execute("SELECT name, address, lat, lon FROM place ORDER BY name")]
@@ -261,7 +314,8 @@ def week_view(svc, now: datetime | None = None) -> dict:
         "status": _meta(svc, f"week:{week_id(now)}", {}),
         "snooze_until": _meta(svc, "week:snooze_until"),
         "days": days,
-        "trips": svc.upcoming_trip_list(hours=45 * 24, now=asked_now),  # les séjours du calendrier, même lointains
+        "trips": svc.upcoming_trip_list(hours=HORIZON_DAYS * 24, now=asked_now),  # les séjours du calendrier, même lointains
+        "alerts": nudges.trip_alerts(svc),
         "places": places,
         "habits": patterns.weekday_habits(svc.con, homec, svc.cfg["timezone"]),
         "unnamed_spots": spots[:5],

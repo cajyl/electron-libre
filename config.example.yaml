@@ -76,6 +76,8 @@ planning:
   time_value_eur_h: 15      # combien vaut une heure pour toi (arbitre prix / temps d'attente)
   horizon_h: 72             # jusqu'où on regarde l'agenda
   max_charge_pct: 85
+  eve_time: "18:00"         # rappel la veille de chaque trajet, même si la batterie suffit (null : aucun)
+  eve_until: "22:00"        # et pas après
 
 agenda:
   # Adresse secrète iCal du calendrier (Google Agenda, Paramètres de l'agenda, Intégrer l'agenda, « Adresse secrète

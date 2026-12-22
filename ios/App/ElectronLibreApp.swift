@@ -19,7 +19,7 @@ struct ElectronLibreApp: App {
                 .preferredColorScheme(.dark)
                 .tint(Look.accent)
                 .task { await store.refresh(); await store.prefetch(); await Push.shared.sync() }
-                .onOpenURL { url in store.askPair(url) }  // le QR code vu par l'appareil photo : confirmé avant tout
+                .onOpenURL { url in store.open(url) }  // une notification, ou le QR code vu par l'appareil photo
                 .onChange(of: phase) { _, p in
                     // au retour dans l'appli : la voiture d'abord, puis les autres onglets en arrière-plan
                     if p == .active { Task { await store.refresh(); await store.prefetch() } }

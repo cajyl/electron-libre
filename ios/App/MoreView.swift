@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// L'onglet Plus, à la manière des Réglages d'iOS : le serveur, les notifications par thème, et ce qui se règle
-/// rarement (lieux, tarifs, stationnement, fiche de la voiture), ouvert dans l'appli web.
+/// L'onglet Plus, à la manière des Réglages d'iOS : le serveur, la voiture et ses lieux, les notifications par thème.
+/// Tout se règle ici depuis le 22/12/2026 ; seuls les appareils reliés restent dans l'appli web, exprès.
 struct MoreView: View {
     @Environment(Store.self) private var store
     @State private var error: String?
@@ -36,6 +36,11 @@ struct MoreView: View {
                         }
                     }
                     .foregroundStyle(.primary)
+                }
+                Section {
+                    NavigationLink { CarPage() } label: { Label("Ma voiture", systemImage: "car.side") }
+                    NavigationLink { PlacesPage() } label: { Label("Mes lieux", systemImage: "mappin") }
+                    NavigationLink { TariffsPage() } label: { Label("Mes tarifs", systemImage: "eurosign") }
                 }
                 Section {
                     Toggle(isOn: $liveTrip) {
@@ -81,11 +86,14 @@ struct MoreView: View {
                     Text((FaceLock.available ? "Pour Face ID, le code de l'iPhone sert de secours. " : "")
                          + "Le Centre de contrôle et le bouton Action proposent aussi la batterie, la clim et les feux.")
                 }
-                Section("Notifications") {
+                Section {
                     let groups = Self.groups.filter { g in notifs.wrappedValue.contains { $0.group == g.key } }
                     ForEach(groups, id: \.key) { g in
                         NavigationLink {
-                            NotifGroupView(title: g.title, notifs: notifs, group: g.key)
+                            // le stationnement a sa page : l'abonnement et son rappel ensemble
+                            if g.key == "stationnement" { ParkingPage() } else {
+                                NotifGroupView(title: g.title, notifs: notifs, group: g.key)
+                            }
                         } label: {
                             LabeledContent {
                                 Text(summary(notifs.wrappedValue.filter { $0.group == g.key })).foregroundStyle(.secondary)
@@ -97,19 +105,13 @@ struct MoreView: View {
                     if groups.isEmpty {
                         Text(error ?? "Chargement des notifications…").foregroundStyle(.secondary)
                     }
-                }
-                if !Server.isDemo {
-                    Section {
-                        web("Ma voiture", "car.side", "Teinte, petit nom, immatriculation", "plus")
-                        web("Mes tarifs", "eurosign", "Relevés sur les bornes", "plus/tarifs")
-                        web("Mes lieux", "mappin", "Les endroits où tu vas souvent", "plus/lieux")
-                        web("Abonnement résident", "calendar", "Date de fin, heure du rappel", "plus/stationnement")
-                    } header: {
-                        Text("Dans l'appli web")
-                    } footer: {
-                        Text("S'ouvre dans Safari, sur ton serveur. La clé y est demandée une fois.")
+                    if let on = settings?.app_links {
+                        Toggle(isOn: Binding(get: { on }, set: { v in Task { await setLinks(v) } })) {
+                            Label { Line("Ouvrir les rappels dans l'appli", "Sinon, leurs boutons ouvrent la page web") }
+                                icon: { Image(systemName: "arrow.up.forward.app") }
+                        }
                     }
-                }
+                } header: { Text("Notifications") }
                 Section {
                     LabeledContent("Version",
                                    value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
@@ -138,6 +140,11 @@ struct MoreView: View {
         do { settings = try await API().settings(pollDriving: on) } catch { store.toast = error.localizedDescription }
     }
 
+    private func setLinks(_ on: Bool) async {
+        settings?.app_links = on
+        do { settings = try await API().settings(appLinks: on) } catch { store.toast = error.localizedDescription }
+    }
+
     private var serverLine: String {
         if Server.isDemo { return "Mode démo, données d'exemple" }
         let host = URL(string: Server.url)?.host() ?? Server.url
@@ -146,18 +153,8 @@ struct MoreView: View {
 
     private func summary(_ items: [Notif]) -> String {
         let on = items.filter(\.on).count
+        if items.count == 1 { return on == 1 ? "Activé" : "Coupé" }
         return on == items.count ? "Toutes activées" : on == 0 ? "Toutes coupées" : "\(on) sur \(items.count) activées"
-    }
-
-    private func web(_ title: String, _ icon: String, _ sub: String, _ path: String) -> some View {
-        Link(destination: URL(string: Server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/#/" + path) ?? URL(string: "about:blank")!) {
-            LabeledContent {
-                Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            } label: {
-                Label { Line(title, sub) } icon: { Image(systemName: icon) }
-            }
-        }
-        .foregroundStyle(.primary)
     }
 
     private func load() async {

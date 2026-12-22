@@ -45,6 +45,17 @@ def _age_h(now: datetime, ts: str | None) -> float | None:
     return None if t is None else max(0.0, (now - t).total_seconds() / 3600)
 
 
+def _points(k: int, n: int, kind: str | None, one: str, many: str) -> str:
+    """« 1 point rapide sur 2 libre », « aucun point lent libre », « le seul point est libre »."""
+    adj = f" {kind}" if kind else ""
+    sing = adj.removesuffix("s")
+    if k == 0:
+        return f"aucun point{sing} {one}"
+    if n == 1:
+        return f"le seul point{sing} est {one}"
+    return f"{k} points{adj} sur {n} {many}" if k > 1 else f"1 point{sing} sur {n} {one}"
+
+
 def _fmt_date(ts: str | None) -> str:
     t = _parse_ts(ts)
     return t.strftime("%d/%m") if t else "?"
@@ -103,9 +114,9 @@ def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
         free = sum(1 for d in relevant if d.get("occupation") == "libre" and d.get("etat") == "en_service")
         s += 20 * ok / n - 35 * hs / n
         if hs:
-            why.append(f"{hs}/{n} point(s){' ' + kind if kind else ''} déclaré(s) hors service")
+            why.append(_points(hs, n, kind, "déclaré", "déclarés") + " hors service")
         if ok:
-            why.append(f"{free}/{n} point(s){' ' + kind if kind else ''} libre(s) au dernier relevé")
+            why.append(_points(free, n, kind, "libre", "libres") + " au dernier relevé")
         if hs == n:
             usable = False
         # points du type voulu muets depuis plus d'une semaine alors que leurs voisins répondent
@@ -139,6 +150,7 @@ def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
         why.append("prix non publié")
 
     # ---- retours terrain (le plus important) --------------------------------
+    seen: list[str] = []
     for c in sorted(checkins, key=lambda c: c["ts"], reverse=True)[:10]:
         t = _parse_ts(c["ts"])
         if not t:
@@ -149,23 +161,24 @@ def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
         when = "aujourd'hui" if age_d < 1 else f"il y a {age_d:.0f} j"
         if st == "ok":
             s += 15 * w
-            why.append(f"retour terrain : fonctionnait ({when})")
+            seen.append(f"retour terrain : fonctionnait ({when})")
         elif st == "ko":
             s -= 30 * w
-            why.append(f"retour terrain : en panne ({when})")
+            seen.append(f"retour terrain : en panne ({when})")
             if age_d < 3:
                 usable = False
         elif st == "absent":
             s -= 60 * w
-            why.append(f"retour terrain : borne introuvable ou démontée ({when})")
+            seen.append(f"retour terrain : borne introuvable ou démontée ({when})")
             if age_d < 180:
                 usable = False
         elif st == "degrade":
             s -= 15 * w
             kw = c.get("observed_kw")
-            why.append(f"retour terrain : puissance réduite{f' ({kw:g} kW constatés)' if kw else ''} ({when})")
+            seen.append(f"retour terrain : puissance réduite{f' ({kw:g} kW constatés)' if kw else ''} ({when})")
         if c.get("observed_kw") and observed_kw is None and age_d < 180:
             observed_kw = float(c["observed_kw"])
+    why = seen[:1] + why + seen[1:]  # le dernier avis en premier : les applis ne montrent que deux raisons
 
     latest = max(checkins, key=lambda c: c["ts"], default=None)
     latest_age = (now - _parse_ts(latest["ts"])).total_seconds() / 86400 if latest and _parse_ts(latest["ts"]) else None

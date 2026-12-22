@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -150,6 +151,16 @@ def test_plan_granges_valmont(con, profile, rules, soc, verdict):
         assert p.nearby_now and p.nearby_now[0]["id_station"] == "FRLDLPLFR9001"
 
 
+@pytest.mark.parametrize("soc", [None, 16, 90])
+def test_jamais_plus_de_100_pour_cent_annonces(con, profile, rules, soc):
+    """685 km : « il te faut 302 % » ne veut rien dire, on dit que même pleine la batterie ne suffit pas."""
+    o, d = Place(46.054, 2.120, "Les Granges"), Place(46.611, 1.695, "Valmont")
+    depart = datetime.now(PARIS) + timedelta(hours=2)
+    p = plan_trip(con, profile, rules, o, d, depart, soc, PLANNING, lambda a, b: Route(685.0, 400.0, ROUTE, 0.8), _cold)
+    assert p.soc_target > 100 and "ême pleine" in p.headline
+    assert all(int(n) <= 100 for n in re.findall(r"(\d+) %", p.headline)), p.headline
+
+
 def test_charge_maison(con, profile, rules):
     o, d = Place(46.054, 2.120, "Maison"), Place(46.611, 1.695, "Valmont")
     depart = datetime.now(PARIS) + timedelta(hours=12)
@@ -167,3 +178,15 @@ def test_detection_charge_bloquee():
     assert detect_stall(states)
     states[-1].power_kw = 7.0
     assert not detect_stall(states)
+
+
+def test_un_tarif_publie_tout_a_zero_n_est_pas_gratuit(con, rules):
+    """« 0,00 € » sur une aire d'autoroute dont le texte dit « Inconnu » (22/12/2026) : le prix est inconnu."""
+    from chargeplan.chargers import pricing_for
+    con.execute("INSERT INTO tariff(tarif_id, element_index, restrictions, components) VALUES('vide', 0, '{}', ?)",
+                ('[{"type": "ENERGY", "price": 0.0, "step_size": 1}]',))
+    st = {"operator": "Exemple", "name": "Aire d'essai", "tarif_ids": '["vide"]', "tariff_text": "Inconnu", "free": 0}
+    t, simple, _, disp = pricing_for(con, rules, st, True, datetime.now(PARIS))
+    assert t is None and not simple.known and disp.energy_eur_kwh is None
+    t, *_ = pricing_for(con, rules, {**st, "free": 1}, True, datetime.now(PARIS))
+    assert t is not None                      # annoncée gratuite : là, zéro veut bien dire gratuit

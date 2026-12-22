@@ -66,6 +66,8 @@ DEFAULTS = {
         "time_value_eur_h": 15,
         "horizon_h": 72,
         "max_charge_pct": 85,
+        "eve_time": "18:00",   # rappel la veille de chaque trajet (None : aucun)
+        "eve_until": "22:00",
     },
     "agenda": {"ical_url": None, "dedicated": False, "calendar_id": None,
                "ignore_keywords": ["visio", "zoom", "meet.google", "teams", "http"]},

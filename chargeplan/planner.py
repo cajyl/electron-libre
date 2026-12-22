@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from . import db
 from .chargers import ChargeRequest, evaluate_station, near, rank_key
 from .energy import TripEnergy, quand, trip_energy
-from .geo import Route, bbox_of, project_on_route
+from .geo import Route, RouteIndex, bbox_of
 from .profiles import VehicleProfile
 
 
@@ -65,12 +65,13 @@ def find_stops(con, profile: VehicleProfile, rules, rt: Route, depart: datetime,
     corridor = p["corridor_km"]
     rows = db.stations_in_bbox(con, *bbox_of(rt.coords, corridor), limit=20000)
     # le tracé OSRM et la distance routière diffèrent un peu : on recale
-    scale = rt.distance_km / max(1.0, along_total(rt))
+    ix = RouteIndex(rt.coords)
+    scale = rt.distance_km / max(1.0, ix.length or rt.distance_km)
     out = []
     for r in rows:
         if not (r["has_dc"] and r["has_ccs"] and (r["max_dc_kw"] or 0) >= min_kw):
             continue
-        off, along = project_on_route(r["lat"], r["lon"], rt.coords)
+        off, along = ix.project(r["lat"], r["lon"], within=corridor)
         if off > corridor:
             continue
         along *= scale
@@ -95,13 +96,6 @@ def find_stops(con, profile: VehicleProfile, rules, rt: Route, depart: datetime,
         out.append(ev)
     out.sort(key=lambda e: rank_key(e, p["time_value_eur_h"]))
     return out[:limit]
-
-
-def along_total(rt: Route) -> float:
-    if not rt.coords:
-        return rt.distance_km
-    _, a = project_on_route(rt.coords[-1][0], rt.coords[-1][1], rt.coords)
-    return a or rt.distance_km
 
 
 def plan_trip(con, profile: VehicleProfile, rules, origin: Place, dest: Place, depart: datetime,
@@ -134,7 +128,8 @@ def plan_trip(con, profile: VehicleProfile, rules, origin: Place, dest: Place, d
         plan.advice.append(seasonal_note)
 
     if soc_now is None:
-        plan.headline = f"Il te faut {target:.0f} % au départ ({en.energy_kwh:.0f} kWh). Batterie actuelle inconnue."
+        need = f"Il te faut {target:.0f} % au départ" if target <= 100 else "Même pleine, la batterie ne suffit pas"
+        plan.headline = f"{need} ({en.energy_kwh:.0f} kWh). Batterie actuelle inconnue."
         return plan
 
     if soc_now >= target:
@@ -168,13 +163,19 @@ def plan_trip(con, profile: VehicleProfile, rules, origin: Place, dest: Place, d
         plan.verdict = "stop"
         plan.stops = stops
         price = f"{best['eur']:.2f} €".replace(".", ",") if best["eur"] is not None else "prix inconnu"
-        plan.headline = (f"Il manque {missing_pct:.0f} % : arrêt conseillé au km {best['along_km']}, {best['name']} : "
+        # au-delà de 100 %, un « % qui manque » ne veut plus rien dire : la voiture ne fait pas la route d'une traite
+        lack = f"Il manque {missing_pct:.0f} %" if target <= 100 else "Même pleine, la batterie ne suffit pas"
+        plan.headline = (f"{lack} : arrêt conseillé au km {best['along_km']}, {best['name']} : "
                          f"{best['minutes']} min de {best['soc_arrival']} à {best['soc_to']:.0f} %, {price}.")
         return plan
 
     plan.verdict = "charge_before"
-    plan.headline = (f"Charge AVANT de partir : tu as {soc_now:.0f} %, il te faut {target:.0f} %, "
-                     f"et aucun arrêt rapide fiable n'est atteignable sur la route.")
+    if target <= 100:
+        plan.headline = (f"Charge AVANT de partir : tu as {soc_now:.0f} %, il te faut {target:.0f} %, "
+                         "et aucun arrêt rapide fiable n'est atteignable sur la route.")
+    else:
+        plan.headline = (f"Charge AVANT de partir : tu as {soc_now:.0f} %, et même pleine la batterie ne suffit pas. "
+                         "Aucun arrêt rapide fiable n'est atteignable pour l'instant.")
     plan.nearby_now = near(con, origin.lat, origin.lon, 25, profile, rules,
                            ChargeRequest(soc_now, min(target, planning["max_charge_pct"]), now), limit=5,
                            time_value_eur_h=planning["time_value_eur_h"])

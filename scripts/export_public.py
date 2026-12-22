@@ -55,6 +55,7 @@ SECRETS = [
 BINARIES = {
     "android/gradle/wrapper/gradle-wrapper.jar", "docs/public/accueil.png", "docs/public/apercu.png",
     "docs/public/social.png", "ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+    "ios/Assets.xcassets/VoitureDessin.imageset/voiture.png",  # la voiture dessinée de l'appli web, sans marque
 }
 
 

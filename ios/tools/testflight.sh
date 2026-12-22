@@ -15,9 +15,9 @@ cd "$(dirname "$0")/.."
 : "${EL_ASC_KEY_ID:?clé de l'API App Store Connect : EL_ASC_KEY_ID}"
 : "${EL_ASC_ISSUER:?identifiant de l'émetteur (Issuer ID) : EL_ASC_ISSUER}"
 : "${EL_ASC_KEY:?chemin du fichier .p8 : EL_ASC_KEY}"
-TEAM=${EL_TEAM:-$(grep -E '^DEVELOPMENT_TEAM' Config/Signing.local.xcconfig 2>/dev/null | sed 's/.*= *//')}
+TEAM=${EL_TEAM:-$(grep -E '^DEVELOPMENT_TEAM' Config/Signing.local.xcconfig 2>/dev/null | sed 's/.*= *//' || true)}
 : "${TEAM:?équipe Apple : DEVELOPMENT_TEAM dans Config/Signing.local.xcconfig, ou EL_TEAM}"
-BASE=${EL_BUNDLE_ID:-$(grep -E '^EL_BUNDLE_ID' Config/Signing.local.xcconfig 2>/dev/null | sed 's/.*= *//;s/ *\/\/.*//')}
+BASE=${EL_BUNDLE_ID:-$(grep -E '^EL_BUNDLE_ID' Config/Signing.local.xcconfig 2>/dev/null | sed 's/.*= *//;s/ *\/\/.*//' || true)}
 BASE=${BASE:-com.cajyl.electronlibre}
 BUILD=$(git rev-list --count HEAD)
 OUT=build/testflight

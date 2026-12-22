@@ -20,7 +20,7 @@ from .config import Config
 from .energy import quand
 from .planner import Place, plan_trip
 from .vehicle import (ManualProvider, RenaultProvider, VehicleAuthError, VehicleNotLinked, VehicleState, commande,
-                      detect_stall, history, latest_state, observed_consumption, store_state)
+                      detect_stall, history, latest_state, store_state)
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,20 @@ GRID_PER_RENAULT_KWH_AC = 60.4 / 55.1
 
 RELINK = commande("renault-login")
 STATIC_RETRY_MIN = 10   # base des bornes vide (premier import raté) : nouvel essai toutes les 10 min, pas à 4 h
+
+
+def km_text(km: float, round_trip: bool = False) -> str:
+    """Les kilomètres à rouler : « 140 km », ou « 280 km aller-retour » (la distance d'un plan est celle d'un aller)."""
+    return f"{km * 2:.0f} km aller-retour" if round_trip else f"{km:.0f} km"
+
+
+def trip_stage(hours: float) -> str:
+    """L'étape d'une alerte de trajet : une seule par étape et par verdict."""
+    return "J-1" if hours > 12 else "H-12" if hours > 3 else "H-3"
+
+
+def trip_alert_key(trip: dict, plan, stage: str) -> str:
+    return f"trip:{trip['id']}:{plan.verdict}:{stage}"
 
 
 def _duree(minutes: float) -> str:
@@ -49,10 +63,10 @@ class Service:
         self.rules = self.load_rules()
         self.tz = ZoneInfo(cfg["timezone"])
         s = cfg["services"]
-        self.route_fn = partial(geo.route, osrm_url=s["osrm_url"])
-        self.temp_fn = lambda lat, lon, when: geo.temperature(lat, lon, when, s["open_meteo_url"])
+        self.route_fn = geo.remember(partial(geo.route, osrm_url=s["osrm_url"]), keep=lambda r: not r.approximate)
+        self.temp_fn = geo.remember(lambda lat, lon, when: geo.temperature(lat, lon, when, s["open_meteo_url"]), ttl_s=1800)
         self.weather_fn = lambda lat, lon: geo.weather_now(lat, lon, s["open_meteo_url"])
-        self.geocode_fn = partial(geo.geocode, endpoints=s.get("geocoders"))
+        self.geocode_fn = geo.remember(partial(geo.geocode, endpoints=s.get("geocoders")))
         self.pending_limit: float | None = None
         self.cooldown = security.Cooldown(20)  # commandes de la voiture : une même commande au plus toutes les 20 s
         self.calibration = None
@@ -88,7 +102,7 @@ class Service:
     # ---- conso réelle ---------------------------------------------------------
     def apply_calibration(self):
         stats.extract_drives(self.con, self.profile.usable_kwh, None)
-        cal = stats.calibrate(self.con)
+        cal = stats.calibrate(self.con, highway_factor=self.profile.consumption.highway_factor)
         self.calibration = cal
         if cal.usable:
             c = self.profile.consumption
@@ -101,7 +115,7 @@ class Service:
         return cal
 
     def daily_tick(self):
-        stats.extract_drives(self.con, self.profile.usable_kwh, self.temp_fn)
+        stats.extract_drives(self.con, self.profile.usable_kwh, self.temp_fn, self.route_fn)
         return self.apply_calibration().note
 
     def comfort_tick(self):
@@ -507,52 +521,126 @@ class Service:
                     # pouvoir continuer à rappeler tant que le renouvellement n'est pas noté
                     stored = json.loads(db.get_meta(self.con, "parking:resident") or "{}")
                     stored.update({"end": end, "end_source": "calendrier"})
+                    # nouvelle période notée : fin du report et de la pause, les rappels de l'ancienne date se taisent
+                    stored.pop("snooze_until", None)
+                    stored.pop("paused", None)
+                    info.pop("snooze_until", None)
+                    info.pop("paused", None)
                     db.set_meta(self.con, "parking:resident", json.dumps(stored))
+                    notify.cancel(self.con, "parking:")
             except Exception as e:  # noqa: BLE001
                 log.debug("notes du calendrier : %s", security.safe(e))
-        info.update({"end": end, "source": source, "settings": self.parking_settings()})
+        info.update({"end": end, "source": source, "settings": self.parking_settings(),
+                     "paused": bool(info.get("paused"))})
         if end:
-            e = datetime.fromisoformat(end)
-            e = e if e.tzinfo else e.replace(tzinfo=self.tz)
-            info["days_left"] = round((e - now).total_seconds() / 86400, 1)
+            info["days_left"] = round((self._aware(end) - now).total_seconds() / 86400, 1)
+        due, _ = self._parking_due(info, now)
+        info["next_reminder"] = due.isoformat(timespec="minutes") if due else None
         return info
+
+    def _aware(self, iso: str) -> datetime:
+        d = datetime.fromisoformat(iso)
+        return d if d.tzinfo else d.replace(tzinfo=self.tz)
+
+    def _parking_due(self, pk: dict, now: datetime) -> tuple[datetime | None, str]:
+        """Prochain rappel du renouvellement et sa raison (None : pas de date, en pause ou plus rien de prévu)."""
+        if not pk.get("end"):
+            return None, "pas de date"
+        if pk.get("paused"):
+            return None, "en pause"
+        st = pk["settings"]
+        e = self._aware(pk["end"])
+        h, m = (int(x) for x in st["hour"].split(":"))
+
+        def at(d: datetime) -> datetime:
+            return d.replace(hour=h, minute=m, second=0, microsecond=0)
+
+        grace = now - timedelta(minutes=5)
+        if pk.get("snooze_until"):
+            s = self._aware(pk["snooze_until"])
+            if s >= grace:   # « pas payé, rappelle-moi dans une semaine » : silence jusque-là
+                return s, "reporté"
+        first = at(e - timedelta(days=st["lead_days"]))
+        if st["daily"]:
+            if now.date() < first.date():
+                return first, "trop tôt"
+            today = at(now)
+            return (today, "aujourd'hui") if today >= grace else (today + timedelta(days=1), "demain")
+        for d in (first, at(e)):   # seulement `lead_days` avant et le jour même
+            if d >= grace:
+                return d, "prévu"
+        return None, "fini"
 
     def parking_tick(self, now: datetime | None = None) -> str:
         """Rappel du renouvellement : à partir de `lead_days` jours avant la fin, chaque jour à l'heure choisie
         tant qu'une nouvelle date de fin n'est pas notée (ou seulement la veille et le jour même si `daily` est
-        coupé). Demande d'Augustin du 7/12/2026 : « si je m'en rends compte après une semaine, ça ferait cher »."""
+        coupé). Demande d'Augustin du 7/12/2026 : « si je m'en rends compte après une semaine, ça ferait cher ».
+        Depuis le 20/12/2026 : rappel reporté de quelques jours (« pas payé, rappelle-moi dans une semaine ») ou
+        mis en pause jusqu'au prochain paiement noté. Le rappel n'est programmé que le jour même : ses boutons
+        signés ne vivent que 36 h."""
         now = now or datetime.now(self.tz)
         pk = self.parking(now)
-        if not pk.get("end"):
-            return "pas de date"
-        st = pk["settings"]
-        e = datetime.fromisoformat(pk["end"])
-        e = e if e.tzinfo else e.replace(tzinfo=self.tz)
-        h, m = (int(x) for x in st["hour"].split(":"))
-        today = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        first = (e - timedelta(days=st["lead_days"])).replace(hour=h, minute=m, second=0, microsecond=0)
-        key = f"parking:{e:%Y%m%d%H%M}"
-        if not st["daily"]:
-            days = {first.date(), e.date()}
-            if today.date() not in days or today < now and today.date() != e.date():
-                return "pas aujourd'hui"
-        if now.date() < first.date():
-            return "trop tôt"
-        due = today if today >= now - timedelta(minutes=5) else None
+        due, why = self._parking_due(pk, now)
         if due is None:
-            return "déjà passé aujourd'hui"
-        late = (now - e).total_seconds() / 86400
-        if late > 0:
-            body = (f"Ton abonnement résident est terminé depuis {quand(e)}. Renouvelle-le, puis note la nouvelle "
-                    f"date dans l'appli (sinon je te le redemande demain).")
+            if why == "en pause":
+                notify.cancel(self.con, "parking:")
+            return why
+        if due.date() != now.date():
+            return {"trop tôt": "trop tôt", "reporté": "reporté", "demain": "déjà passé aujourd'hui"}.get(
+                why, "pas aujourd'hui")
+        e = self._aware(pk["end"])
+        key = f"parking:{e:%Y%m%d%H%M}"
+        asked = "Tu m'as demandé de te le rappeler aujourd'hui. " if why == "reporté" else ""
+        if due > e:
+            body = (f"{asked}Ton abonnement résident est terminé depuis {quand(e, date=True)}. Renouvelle-le, puis note la "
+                    f"nouvelle date dans l'appli (sinon je te le redemande demain).")
             title = "Stationnement : abonnement terminé"
         else:
-            body = f"Ton abonnement résident se termine {quand(e)}. Renouvelle-le, puis note la nouvelle date dans l'appli."
+            body = (f"{asked}Ton abonnement résident se termine {quand(e, date=True)}. Renouvelle-le, puis note la nouvelle "
+                    f"date dans l'appli.")
             title = "Abonnement résident à renouveler"
-        notify.schedule(self.con, f"{key}:{today:%Y%m%d}", due, title, body, 4, ["parking"],
-                        [notify.action_view("Noter le renouvellement", self.cfg["api"], "/#/plus/stationnement")],
+        api, page = self.cfg["api"], f"/rappel?key={key}:{due:%Y%m%d}"
+        notify.schedule(self.con, f"{key}:{due:%Y%m%d}", due, title, body, 4, ["parking"],
+                        [notify.action_view("C'est payé…", api, page),
+                         notify.action_http("Dans 1 semaine", api, "/api/parking/snooze?days=7"),
+                         notify.action_view("Autre choix…", api, page)],
                         kind="stationnement")
         return "programmé"
+
+    def snooze_parking(self, days: int | None = None, until: str | None = None,
+                       now: datetime | None = None) -> dict:
+        """« Pas encore payé, rappelle-moi dans X jours » : plus rien jusqu'à ce jour-là, à l'heure du rappel,
+        puis de nouveau chaque jour tant que la nouvelle date n'est pas notée."""
+        now = now or datetime.now(self.tz)
+        h, m = (int(x) for x in self.parking_settings()["hour"].split(":"))
+        if until:
+            day = datetime.fromisoformat(until[:10]).date()
+        else:
+            day = (now + timedelta(days=int(7 if days is None else days))).date()
+        if day <= now.date() or day > (now + timedelta(days=62)).date():
+            raise ValueError("choisis un jour entre demain et dans deux mois")
+        s = datetime(day.year, day.month, day.day, h, m, tzinfo=self.tz)
+        info = json.loads(db.get_meta(self.con, "parking:resident") or "{}")
+        info["snooze_until"] = s.isoformat(timespec="minutes")
+        info.pop("paused", None)
+        db.set_meta(self.con, "parking:resident", json.dumps(info))
+        notify.cancel(self.con, "parking:")
+        self.parking_tick(now)
+        return self.parking(now)
+
+    def pause_parking(self, paused: bool = True, now: datetime | None = None) -> dict:
+        """Pause : plus aucun rappel jusqu'à la reprise ou au prochain paiement noté. Reprise : fin du report
+        aussi, le cycle normal repart."""
+        info = json.loads(db.get_meta(self.con, "parking:resident") or "{}")
+        info.pop("snooze_until", None)
+        if paused:
+            info["paused"] = True
+        else:
+            info.pop("paused", None)
+        db.set_meta(self.con, "parking:resident", json.dumps(info))
+        notify.cancel(self.con, "parking:")
+        self.parking_tick(now)
+        return self.parking(now)
 
     def set_parking(self, end: str | None = None, zone: str | None = None, price_eur: float | None = None) -> dict:
         raw = db.get_meta(self.con, "parking:resident")
@@ -560,8 +648,12 @@ class Service:
         if end is not None:
             old = info.get("end")
             info["end"], info["end_source"] = end or None, "appli"
-            if old and end and end > old:
-                notify.cancel(self.con, f"parking:{datetime.fromisoformat(old):%Y%m%d%H%M}")  # renouvelé : on se tait
+            if end != old:
+                # nouveau paiement noté : on reprend le cycle normal (fin du report et de la pause), et les rappels
+                # de l'ancienne date se taisent
+                info.pop("snooze_until", None)
+                info.pop("paused", None)
+                notify.cancel(self.con, "parking:")
         if zone is not None:
             info["zone"] = zone
         if price_eur is not None:
@@ -719,21 +811,33 @@ class Service:
 
     def _upcoming_trip_list(self, hours: float, now: datetime, with_plan: bool) -> list[dict]:
         out = []
+        linked = set()  # trajets notés dont le calendrier porte la copie : lui seul fait foi, même déplacé
         a = self.cfg["agenda"]
         if a.get("ical_url"):
             try:
                 for t in agenda.upcoming_trips(a["ical_url"], hours, a["ignore_keywords"], self.cfg["timezone"],
                                                now=now, dedicated=bool(a.get("dedicated"))):
                     ov = self.agenda_override(t.base_uid)
+                    # invitation reçue dans un agenda de tous les jours : affichée, jamais de clim lancée pour elle, et sa
+                    # note ne compte pas : un inconnu peut en envoyer, il ne doit pas pouvoir masquer un trajet noté
+                    invited = t.invited and not a.get("dedicated")
+                    ours = t.departs and not invited
+                    noted = self.con.execute("SELECT * FROM planned_trip WHERE id=?",
+                                             (t.noted_id,)).fetchone() if ours and t.noted_id else None
+                    if noted:
+                        linked.add(noted["id"])
                     if ov.get("ignore"):
                         continue
-                    where = ov.get("where") or t.location
+                    # le lieu choisi dans l'appli, tant que celui de l'événement n'a pas été changé
+                    same = noted and (noted["address"] or "").strip().lower() == t.location.strip().lower()
+                    where = ov.get("where") or (f"{noted['lat']},{noted['lon']}" if same else t.location)
                     base = {"source": "agenda", "uid": t.base_uid, "title": t.title, "where": where,
-                            "guess": t.location, "needs_place": bool(a.get("dedicated")) and not t.has_location
-                            and not ov.get("where"), "round_trip": False,
-                            # invitation reçue dans un agenda de tous les jours : affichée, jamais de clim lancée
-                            # pour elle (revue de sécurité du 16/12/2026 : un inconnu peut en envoyer)
-                            "invited": t.invited and not a.get("dedicated")}
+                            "guess": t.location, "address": ov.get("address") or (t.location if same else where), "needs_place": bool(a.get("dedicated")) and not t.has_location
+                            and not ov.get("where"), "round_trip": ours and t.round_trip and not t.stay,
+                            "invited": invited, "all_day": t.all_day,
+                            # rappelé la veille : dans un agenda de tous les jours, seulement ce que tu as noté ici
+                            "reminded": bool(a.get("dedicated")) or ours,
+                            "noted_ts": noted["created_ts"] if noted else None}
                     if t.stay:
                         last = (t.end - timedelta(days=1)).replace(hour=15) if t.all_day else t.end
                         stay = {"start": t.start.isoformat(), "end": last.isoformat(),
@@ -744,7 +848,7 @@ class Service:
                         out.append({**base, "id": t.uid + ":retour", "leg": "retour", "stay": stay,
                                     "depart": last.isoformat(), "arrive_by": False})
                     else:
-                        out.append({**base, "id": t.uid, "depart": t.start.isoformat(), "arrive_by": True})
+                        out.append({**base, "id": t.uid, "depart": t.start.isoformat(), "arrive_by": not ours})
             except Exception as e:  # noqa: BLE001
                 # l'adresse iCal est secrète : elle ne va jamais dans le journal (une erreur httpx la cite)
                 log.warning("agenda illisible : %s", re.sub(r"https?://\S+", "<adresse de l'agenda>", str(e)))
@@ -753,6 +857,8 @@ class Service:
         for r in self.con.execute("SELECT * FROM planned_trip WHERE depart_ts >= ? AND depart_ts <= ? "
                                   "ORDER BY depart_ts", (now.isoformat(), end)):
             # le même trajet ajouté aussi au calendrier « Voiture » : le calendrier fait foi (tu as pu l'y déplacer)
+            if r["id"] in linked:
+                continue
             dep = datetime.fromisoformat(r["depart_ts"])
             t_low = (r["title"] or "").lower()
             if any(abs((datetime.fromisoformat(c["depart"]) - dep).total_seconds()) < 3 * 3600
@@ -760,8 +866,10 @@ class Service:
                         or (c.get("where") or "").lower() in t_low) for c in cal):
                 continue
             out.append({"source": "semaine", "id": f"pt{r['id']}", "pid": r["id"], "title": r["title"],
-                        "where": f"{r['lat']},{r['lon']}", "address": r["address"], "depart": r["depart_ts"],
-                        "round_trip": bool(r["round_trip"]), "arrive_by": False})
+                        "where": f"{r['lat']},{r['lon']}", "place": r["place"], "address": r["address"],
+                        "lat": r["lat"], "lon": r["lon"], "depart": r["depart_ts"],
+                        "round_trip": bool(r["round_trip"]), "arrive_by": False, "reminded": True,
+                        "noted_ts": r["created_ts"]})
         if with_plan:
             for t in out:
                 try:
@@ -776,10 +884,10 @@ class Service:
                         if p.soc_target <= 100 and not stop:
                             p.verdict = "retour" if retour else "prevoir"
                             p.headline = (f"{'Pour rentrer, il' if retour else 'Il'} te faudra {p.soc_target:.0f} % "
-                                          f"au départ ({p.distance_km:.0f} km)")
+                                          f"au départ ({km_text(p.distance_km, t['round_trip'])})")
                         else:
                             p.verdict = "arret"
-                            p.headline = (f"{p.distance_km:.0f} km{' pour rentrer' if retour else ''} : un arrêt en "
+                            p.headline = (f"{km_text(p.distance_km, t['round_trip'])}{' pour rentrer' if retour else ''} : un arrêt en "
                                           "route, même en partant plein"
                                           + (f" ({stop['name']}, environ {stop['minutes']:.0f} min)" if stop else ""))
                         if p.temp_c is not None:
@@ -796,7 +904,7 @@ class Service:
                     self._covered_by_charge(p)
                     t["plan"] = p
                     t["distance_km"] = p.distance_km
-                    t["soc_needed"] = p.soc_target
+                    t["soc_needed"] = min(100.0, p.soc_target)
                     t["depart"] = p.depart
                 except Exception as e:  # noqa: BLE001
                     # ni le titre de l'événement ni les adresses appelées dans le journal (revue de sécurité)
@@ -812,13 +920,14 @@ class Service:
         except ValueError:
             return {}
 
-    def set_agenda_override(self, uid: str, where: str | None = None, ignore: bool = False) -> dict:
+    def set_agenda_override(self, uid: str, where: str | None = None, ignore: bool = False,
+                            address: str | None = None) -> dict:
         if not uid:
             raise ValueError("événement inconnu")
         if where:
             if not self.geocode_fn(where):
                 raise ValueError(f"adresse introuvable : {where}")
-            data = {"where": where.strip()}
+            data = {"where": where.strip(), **({"address": address.strip()} if address and address.strip() else {})}
         elif ignore:
             data = {"ignore": True}
         else:
@@ -864,7 +973,7 @@ class Service:
         for t in self.upcoming_trip_list(hours):
             if t.get("soc_needed") and (best is None or t["soc_needed"] > best.soc):
                 best = Need(float(t["soc_needed"]), datetime.fromisoformat(t["depart"]),
-                            f"{t['title']} ({t.get('distance_km', 0):.0f} km)")
+                            f"{t['title']} ({km_text(t.get('distance_km') or 0, t.get('round_trip'))})")
         return best
 
     def set_soc(self, soc: float) -> VehicleState:
@@ -878,8 +987,8 @@ class Service:
 
     def observed_kwh_100(self) -> float | None:
         if self.calibration is not None and self.calibration.usable:
-            return None  # le modèle calibré (base + froid + chaud) remplace la moyenne brute
-        return observed_consumption(self.con, self.profile.usable_kwh)
+            return None  # le modèle calibré (base + froid + chaud) remplace la moyenne mesurée
+        return stats.observed_base(self.con, self.profile.consumption)
 
     def car_place(self) -> Place | None:
         st = latest_state(self.con)
@@ -986,19 +1095,20 @@ class Service:
     def check_agenda_and_alert(self) -> list[str]:
         self.invalidate_trips()  # les alertes lisent toujours la liste fraîche
         sent = []
-        url = self.cfg["api"].get("public_url")
+        url = notify.click_url(self.cfg["api"], "/#/trajets")
         for trip, p in self.agenda_plans():
             if p.verdict in ("ok", "inconnu", "en_charge"):
                 continue
             hours = (datetime.fromisoformat(p.depart) - datetime.now(self.tz)).total_seconds() / 3600
             if hours > 36:
                 continue  # trop tôt : la première alerte part la veille
-            stage = "J-1" if hours > 12 else "H-12" if hours > 3 else "H-3"
-            key = f"trip:{trip['id']}:{p.verdict}:{stage}"
+            stage = trip_stage(hours)
+            key = trip_alert_key(trip, p, stage)
             if not notify.once(self.con, key):
                 continue
             prio = 3 if stage == "J-1" else 4 if stage == "H-12" else 5
-            title = f"{trip['title']} : {p.distance_km:.0f} km, départ {quand(datetime.fromisoformat(p.depart))}"
+            title = (f"{trip['title']} : {km_text(p.distance_km, trip.get('round_trip'))}, "
+                     f"départ {quand(datetime.fromisoformat(p.depart))}")
             body = p.headline + ("\n" + "\n".join(p.advice) if p.advice else "")
             notify.send(self.cfg["notify"], title, body, prio, ["electric_plug"], url, kind="trajet")
             sent.append(title)
@@ -1009,8 +1119,12 @@ class Service:
 
     def reminders_tick(self, now: datetime | None = None):
         from . import nudges
-        return notify.send_due(self.con, self.cfg["notify"], now=now, click=self.cfg["api"].get("public_url"),
+        return notify.send_due(self.con, self.cfg["notify"], now=now, click=notify.click_url(self.cfg["api"]),
                                check=lambda cond, r: nudges.check(self, cond, r))
+
+    def eve_tick(self):
+        from . import nudges
+        return nudges.eve_tick(self)
 
     def evening_tick(self):
         from . import nudges

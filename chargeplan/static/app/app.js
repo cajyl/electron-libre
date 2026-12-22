@@ -128,6 +128,8 @@ function when(d) {
   const x = new Date(d), now = new Date(), tom = new Date(now); tom.setDate(now.getDate() + 1);
   if (x.toDateString() === now.toDateString()) return `aujourd'hui ${hm(x)}`;
   if (x.toDateString() === tom.toDateString()) return `demain ${hm(x)}`;
+  // au-delà d'un mois, le jour seul ne dit plus lequel ; l'année si ce n'est pas la nôtre
+  if (x - now > 25 * 864e5) return `${JOURS[x.getDay()]} ${x.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', ...(x.getFullYear() !== now.getFullYear() && x - now > 60 * 864e5 ? { year: 'numeric' } : {}) })}, ${hm(x)}`;
   return `${JOURS[x.getDay()]} ${x.getDate()}, ${hm(x)}`;
 }
 function ago(min) {
@@ -149,6 +151,8 @@ const isApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
 const mapsLink = (lat, lon, walk) => isApple
   ? `https://maps.apple.com/?daddr=${lat},${lon}&dirflg=${walk ? 'w' : 'd'}`
   : `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=${walk ? 'walking' : 'driving'}`;
+// une épingle sur Google Maps (21/12/2026) : lien public, sans clé ni frais ; l'appli Google Maps de l'iPhone s'en charge si elle est là
+const gmapsPin = (lat, lon) => `https://www.google.com/maps/search/?api=1&query=${(+lat).toFixed(6)},${(+lon).toFixed(6)}`;
 
 const I = {
   fan: '<svg viewBox="0 0 24 24"><path d="M12 12c0-3 1.5-7 4.5-7S20 8 17 10.5c-1.6 1.3-3.4 1.5-5 1.5ZM12 12c3 0 7 1.5 7 4.5S16 20 13.5 17c-1.3-1.6-1.5-3.4-1.5-5ZM12 12c0 3-1.5 7-4.5 7S4 16 7 13.5C8.6 12.2 10.4 12 12 12ZM12 12c-3 0-7-1.5-7-4.5S8 4 10.5 7c1.3 1.6 1.5 3.4 1.5 5Z"/></svg>',
@@ -510,8 +514,6 @@ const climateKind = c => (c?.outside_temp ?? c?.inside_temp ?? 10) < 18 ? 'warm'
 // la clim telle qu'on peut l'affirmer (8/12/2026) : la voiture ne remonte son état qu'à ses moments, parfois jamais
 const climOn = c => c?.hvac_state ? ['on', 'starting'].includes(c.hvac_state) : c?.hvac === 'on';
 const climStoppable = c => c?.hvac_state ? ['on', 'on_stale', 'starting', 'stopping'].includes(c.hvac_state) : c?.hvac === 'on';
-const climTitle = c => ({ on: 'Clim en marche', starting: 'Clim lancée', stopping: 'Arrêt demandé' })[c?.hvac_state]
-  || (!c?.hvac_state && c?.hvac === 'on' ? 'Clim en marche' : 'Clim');
 
 // L'âge du relevé, qui avance avec l'écran ouvert. Quand le serveur a interrogé Renault bien après la dernière
 // nouvelle de la voiture (elle dort), on dit les deux : la voiture n'a rien envoyé, mais le serveur a bien regardé.
@@ -597,26 +599,22 @@ function renderCar() {
     </div>
     <div class="gauge ${c?.charging ? 'charging' : lvl}" role="meter" aria-label="Batterie" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${soc ?? 0}">
       <div class="track"></div><div class="fill" style="transform:scaleX(${intro ? 0 : (soc ?? 0) / 100})"></div>
-      ${limit && limit < 100 ? `<div class="limit" style="left:${limit}%"><span>limite ${limit} %</span></div>` : ''}
+      ${limit && limit < 100 ? `<div class="limit" style="left:${limit}%"></div>` : ''}
     </div>
-    <p class="status ${stCls}"><span class="led"></span>${esc(st)}${limit === 100 && !c?.charging ? ', limite de charge 100 %' : ''}</p>
+    ${s ? '' : `<p class="status ${stCls}"><span class="led"></span>${esc(st)}</p>`}
   </div>
   ${s ? chargeCard(s, c) : briefHtml}
   <div class="controls">
-    <button class="ctl ${hv}" id="cClimat" ${h.can.hvac ? '' : 'disabled'}><i>${I.fan}</i>${climTitle(c)}</button>
-    <button class="ctl ${c?.charging ? 'on' : ''}" id="cCharge"><i>${I.bolt}</i>Charge</button>
-    <button class="ctl" id="cFind" ${c?.lat || h.can.horn ? '' : 'disabled'}><i>${I.pin}</i>Retrouver</button>
-    <a class="ctl" href="#/bornes"><i>${I.plug}</i>Bornes</a>
+    ${ctl('cClimat', I.fan, 'Clim', climDetail(h, c), hv, !h.can.hvac)}
+    ${ctl('cCharge', I.bolt, 'Charge', limit ? `limite ${limit}\u00a0%` : '', c?.charging ? 'on' : '')}
+    ${ctl('cFind', I.pin, 'Retrouver', c?.gps_age_min != null ? `vue ${ago(c.gps_age_min)}` : '', '', !(c?.lat || h.can.horn))}
   </div>
-  ${carRows(h, c, s, limit, st)}`;
+  ${carRows(h)}`;
   document.getElementById('refresh').onclick = refreshCar;
   document.getElementById('nm').onclick = carSheet;
   document.getElementById('cClimat').onclick = climateSheet;
   document.getElementById('cCharge').onclick = chargeSheet;
   document.getElementById('cFind').onclick = () => findSheet(c, h.can.horn);
-  view.querySelector('[data-row=clim]')?.addEventListener('click', climateSheet);
-  view.querySelector('[data-row=charge]')?.addEventListener('click', chargeSheet);
-  view.querySelector('[data-row=pos]')?.addEventListener('click', () => findSheet(c, h.can.horn));
   view.querySelector('[data-row=fiche]')?.addEventListener('click', carSheet);
   document.getElementById('live')?.addEventListener('click', liveSheet);
   if (intro && soc != null) {
@@ -630,28 +628,30 @@ function renderCar() {
   } else introDone = true;
 }
 
+// la silhouette de la voiture, de profil, pour la carte (dessin original)
+const CAR_SIDE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.2 15.6v-2.7c0-1 .6-1.8 1.5-2.1l1.6-.5 2.2-2.6c.6-.7 1.4-1.1 2.3-1.1h4c.8 0 1.6.3 2.2.9l2.6 2.6 2 .5c.8.2 1.4 1 1.4 1.8v3.2c0 .5-.4.8-.8.8h-.8a2.4 2.4 0 0 0-4.8 0H9a2.4 2.4 0 0 0-4.8 0H3c-.5 0-.8-.3-.8-.8Z"/><circle cx="6.6" cy="16.6" r="1.7" fill="currentColor"/><circle cx="18" cy="16.6" r="1.7" fill="currentColor"/></svg>';
+
+// une commande ronde : son nom, et où ça en est (22/12/2026 : l'état était répété dans une ligne juste dessous)
+const ctl = (id, ico, t, detail, cls = '', off = false) => `<button class="ctl ${cls}" id="${id}" ${off ? 'disabled' : ''}><i>${ico}</i><b>${esc(t)}</b>${detail ? `<span>${esc(detail)}</span>` : ''}</button>`;
+
+// la clim : son état quand elle tourne ou qu'un ordre est en route, le préchauffage prévu, sinon l'habitacle
+function climDetail(h, c) {
+  if (!h.can?.hvac) return h.health?.vehicle === 'login' ? 'Renault à relier' : 'pas disponible';
+  if (climStoppable(c)) return c?.hvac_label || 'en marche';
+  const due = h.comfort?.next?.due;
+  return due ? `prévue ${when(due)}` : c?.inside_temp != null ? `${fr(c.inside_temp)}\u00a0°C dedans` : '';
+}
+
 // sous la voiture, comme dans l'appli Tesla : des lignes posées sur le fond (pictogramme, titre, précision grise,
-// chevron), un filet fin qui part du texte ; chacune ouvre son détail (10/12/2026)
-function carRows(h, c, s, limit, st) {
-  const nxt = h.comfort?.next;
-  const clim = !h.can?.hvac ? (h.health?.vehicle === 'login' ? 'Disponible après la connexion à Renault' : 'Pas disponible sur cette voiture')
-    : [c?.hvac_label ? capitalize(c.hvac_label) : climOn(c) ? 'En marche' : 'Arrêtée',
-      c?.inside_temp != null ? `intérieur ${fr(c.inside_temp)}\u00a0°C` : '',
-      nxt?.due ? `préchauffage ${when(nxt.due)}` : ''].filter(Boolean).join(', ');
-  const charge = [st, limit ? `limite ${limit}\u00a0%` : ''].filter(Boolean).join(', ');
-  const pos = [capitalize(c?.place) || (c?.lat ? 'Position connue' : 'Position inconnue'), c?.gps_age_min != null ? ago(c.gps_age_min) : ''].filter(Boolean).join(', ');
-  const nFav = Object.keys(h.favorites || {}).length;
+// chevron), un filet fin qui part du texte ; seulement ce que rien d'autre ne dit à l'écran (22/12/2026)
+function carRows(h) {
   const m = h.month || {};
   const month = [m.km != null ? `${fr(m.km)}\u00a0km` : '', m.charges ? `${m.charges} recharge${m.charges > 1 ? 's' : ''}` : 'aucune recharge'].filter(Boolean).join(', ');
-  const row = (k, ico, t, sub, attrs) => `<${attrs.startsWith('href') ? 'a' : 'button'} class="row" ${attrs}>
-    <span class="tile" aria-hidden="true">${ico}</span><div class="main"><div class="t">${esc(t)}</div><div class="s">${esc(sub)}</div></div>${I.chev}</${attrs.startsWith('href') ? 'a' : 'button'}>`;
+  const row = (ico, t, sub, attrs, tag = 'button') => `<${tag} class="row" ${attrs}>
+    <span class="tile" aria-hidden="true">${ico}</span><div class="main"><div class="t">${esc(t)}</div><div class="s">${esc(sub)}</div></div>${I.chev}</${tag}>`;
   return `<nav class="tl" aria-label="La voiture">
-    ${row('clim', I.fan, 'Clim', clim, `data-row="clim" ${h.can?.hvac ? '' : 'disabled'}`)}
-    ${row('charge', I.bolt, 'Charge', charge, 'data-row="charge"')}
-    ${row('pos', I.pin, 'Position', pos, 'data-row="pos"')}
-    ${row('bornes', I.plug, 'Bornes', nFav ? `${nFav} favorite${nFav > 1 ? 's' : ''}, l'état en direct` : 'Autour de la voiture', 'href="#/bornes"')}
-    ${row('mois', G.cal, 'Ce mois-ci', month, 'href="#/bilan"')}
-    ${row('fiche', G.car, 'Ma voiture', 'Nom, teinte, fiche Renault', 'data-row="fiche"')}
+    ${row(G.cal, 'Ce mois-ci', month, 'href="#/bilan"', 'a')}
+    ${row(G.car, 'Ma voiture', 'Nom, teinte, fiche Renault', 'data-row="fiche"')}
   </nav>`;
 }
 
@@ -723,7 +723,7 @@ async function chargeSheet2(c, onDone) {
 // Ce qui se règle une fois et ne sert pas tous les jours, rangé comme les Réglages d'iOS : une liste, chaque ligne
 // ouvre une page courte. Notifications rangées par thème (demande du 7/12/2026 : « trop de choses dans la cloche »).
 const NOTIF_GROUPS = [
-  ['batterie', 'Batterie et trajets', ['soir_dehors', 'soir_maison', 'trajet', 'weekend', 'semaine', 'batterie_basse']],
+  ['batterie', 'Batterie et trajets', ['veille', 'trajet', 'soir_dehors', 'soir_maison', 'weekend', 'semaine', 'batterie_basse']],
   ['charge', 'Pendant la charge', ['branchement', 'heure_limite', 'fin_charge', 'anomalie']],
   ['voiture', 'Voiture et outil', ['prechauffage', 'bilan', 'systeme']],
 ];
@@ -770,8 +770,8 @@ const tariffText = f => !f ? 'tarif enregistré' : [f.eur_kwh != null ? `${fr(f.
 async function viewMore(sub = []) {
   if (sub[0]) return morePage(sub[0]);
   view.innerHTML = `<div class="top"><div class="toprow"><h1>Plus</h1></div></div><div id="more"><div class="list" style="margin-top:22px">${skel(5)}</div></div>`;
-  const [list, pk, places, tariffs, devs] = await Promise.all(
-    ['/api/notifications', '/api/parking', '/api/places', '/api/my-tariffs', '/api/v1/devices'].map(p => api(p).catch(() => null)));
+  const [list, pk, places, tariffs, devs, st] = await Promise.all(
+    ['/api/notifications', '/api/parking', '/api/places', '/api/my-tariffs', '/api/v1/devices', '/api/v1/settings'].map(p => api(p).catch(() => null)));
   if (!home) await loadHome().catch(() => null);
   if (hashPath() !== 'plus') return;  // on est passé ailleurs entre-temps
   const box = document.getElementById('more');
@@ -795,6 +795,7 @@ async function viewMore(sub = []) {
         return `<a class="row nav" href="#/plus/notif-${k}">${tile(k)}<div class="main"><div class="t">${esc(title)}</div><div class="s">${sub}</div></div>${I.chev}</a>`;
       }).join('')}
       <a class="row nav" href="#/plus/stationnement">${tile('park')}<div class="main"><div class="t">Stationnement</div><div class="s">${esc(parkingSummary(pk))}${byKind.stationnement && !byKind.stationnement.on ? ', rappel coupé' : ''}</div></div>${I.chev}</a>
+      ${st?.app_links == null ? '' : `<label class="row toggle">${tile('phone')}<div class="main"><div class="t wrap">Ouvrir les rappels dans l'appli de l'iPhone</div><div class="s">Sinon, leurs boutons ouvrent ce site.</div></div><input type="checkbox" id="mLinks" ${st.app_links ? 'checked' : ''}></label>`}
     </div></section>
     <section class="block"><div class="list">
       <div class="row">${tile('cal')}<div class="main"><div class="t">Calendrier « Charge Voiture »</div><div class="s">${home?.calendar_connected ?? CAL_ID
@@ -802,6 +803,10 @@ async function viewMore(sub = []) {
         : 'Pas encore branché. Copie l\'adresse secrète iCal du calendrier (Google Agenda, Paramètres, « Intégrer l\'agenda ») dans CHARGEPLAN_ICAL_URL, fichier .env, puis redémarre.'}</div></div></div>
     </div></section>
     ${notifOff() ? '' : '<p class="note">Les rappels que tu demandes toi-même (« rappelle-moi de débrancher ») partent toujours.</p>'}`;
+  // proposé seulement une fois l'appli de l'iPhone reliée et à jour : c'est elle qui l'allume (22/12/2026)
+  box.querySelector('#mLinks')?.addEventListener('change', e => run(async () => {
+    await api('/api/v1/settings', { method: 'POST', body: { app_links: e.target.checked } }); return e.target.checked;
+  }, on => on ? 'Dans l\'appli' : 'Dans le navigateur')());
   box.querySelector('#mCar').onclick = async () => { if (!home) await loadHome().catch(() => null); if (home) carSheet(); };
 }
 
@@ -964,7 +969,19 @@ async function parkingPage() {
   const st = pk.settings || {};
   const endLocal = pk.end ? pk.end.slice(0, 10) : '';
   const nextEnd = pk.end ? (() => { const d = new Date(pk.end); d.setMonth(d.getMonth() + 1); return d.toISOString().slice(0, 10); })() : '';
-  const ev = pk.end ? { title: 'Fin abonnement résident EasyPark', depart: pk.end } : null;
+  const ev = pk.end ? { title: 'Fin abonnement résident', depart: pk.end } : null;
+  // à la même heure que la fin actuelle : les périodes s'enchaînent (fin à 20 h, la suivante aussi)
+  const endTime = pk.end ? pk.end.slice(10, 16) : 'T22:00';
+  const longDay = d => new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' à ' + new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  // état du rappel (20/12/2026) : en pause, reporté (« pas payé, rappelle-moi dans une semaine ») ou prochain rappel
+  const snoozed = pk.snooze_until && new Date(pk.snooze_until) > new Date();
+  const stateRow = pk.paused
+    ? `<div class="row"><div class="main"><div class="t">En pause</div><div class="s wrap">Plus de rappel jusqu'au prochain paiement noté.</div></div><button class="btn small" id="pkResume">Reprendre</button></div>`
+    : snoozed
+      ? `<div class="row"><div class="main"><div class="t">Reporté</div><div class="s wrap">Prochain rappel ${esc(longDay(pk.snooze_until))}.</div></div><button class="btn small ghost" id="pkResume">Annuler le report</button></div>`
+      : pk.next_reminder
+        ? `<div class="row"><div class="main"><div class="t">Prochain rappel</div><div class="s wrap">${esc(longDay(pk.next_reminder))}</div></div><button class="btn small ghost" id="pkPause">Mettre en pause</button></div>`
+        : '';
   box.innerHTML = `
     ${n ? `<div class="list" style="margin-top:22px">${notifToggle(n)}</div>` : ''}
     <section class="block"><header><h2>Abonnement</h2></header><div class="list">
@@ -973,6 +990,7 @@ async function parkingPage() {
       ${pk.end ? `<div class="row"><button class="btn small" id="pkRenew">J'ai renouvelé</button>${ev && CAL_ID ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${esc(gcalLink(ev, CAL_ID))}">Ajouter au calendrier</a>` : ''}</div>` : ''}
     </div></section>
     <section class="block"><header><h2>Le rappel</h2></header><div class="list">
+      ${stateRow}
       <div class="row"><div class="main"><div class="t wrap">Jours avant</div></div>
         <div class="chips">${[1, 2, 3, 5].map(d => `<button class="chip ${st.lead_days === d ? 'on' : ''}" data-lead="${d}">${d} j</button>`).join('')}</div></div>
       <div class="row"><div class="main"><div class="t">À quelle heure</div></div><input class="field" type="time" id="pkH" value="${esc(st.hour || '19:00')}" style="width:auto" aria-label="Heure du rappel"></div>
@@ -983,10 +1001,12 @@ async function parkingPage() {
   box.querySelectorAll('[data-lead]').forEach(x => x.onclick = () => { box.querySelectorAll('[data-lead]').forEach(y => y.classList.toggle('on', y === x)); save({ lead_days: +x.dataset.lead }); });
   box.querySelector('#pkH').onchange = e => save({ hour: e.target.value });
   box.querySelector('#pkD').onchange = e => save({ daily: e.target.checked });
-  box.querySelector('#pkRenew')?.addEventListener('click', () => { box.querySelector('#pkEnd').value = nextEnd; box.querySelector('#pkEnd').focus(); toast('Vérifie la date de fin dans EasyPark, puis Enregistrer'); });
+  box.querySelector('#pkRenew')?.addEventListener('click', () => { box.querySelector('#pkEnd').value = nextEnd; box.querySelector('#pkEnd').focus(); toast('Vérifie la date de fin, puis Enregistrer'); });
+  box.querySelector('#pkPause')?.addEventListener('click', run(async () => { await api('/api/parking/pause', { method: 'POST' }); parkingPage(); }, 'Rappels en pause'));
+  box.querySelector('#pkResume')?.addEventListener('click', run(async () => { await api('/api/parking/resume', { method: 'POST' }); parkingPage(); }, 'Rappels relancés'));
   box.querySelector('#pkGo').onclick = run(async () => {
     const v = box.querySelector('#pkEnd').value;
-    await api('/api/parking', { method: 'POST', body: { end: v ? v + 'T22:00' : '' } });
+    await api('/api/parking', { method: 'POST', body: { end: v ? v + endTime : '' } });
     parkingPage();
   }, 'Date de fin enregistrée');
 }
@@ -1212,7 +1232,8 @@ function gcalLink(t, calId) {
   const d = new Date(t.depart), e = new Date(d.getTime() + 60 * 60000);
   const f = x => x.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const q = new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: `${f(d)}/${f(e)}`,
-    location: t.address || t.title, details: 'Trajet ajouté depuis Électron libre', ...(calId ? { src: calId } : {}) });
+    // le serveur reconnaît cette note (agenda.py) : l'heure est celle du départ, et ce trajet n'est pas compté deux fois
+    location: t.address || t.title, details: `Trajet ajouté depuis Électron libre${t.pid ? ` (n° ${t.pid})` : ''}${t.round_trip ? ', aller-retour' : ''}`, ...(calId ? { src: calId } : {}) });
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
 let CAL = null;
@@ -1225,7 +1246,7 @@ function tripRow(t, del) {
   const ask = del && t.needs_place && !asked.has(t.uid);
   if (ask) asked.add(t.uid);
   return `<div class="row"><div class="main"><div class="t">${esc(t.title)}${legTxt}</div>
-    <div class="s">${when(t.depart)}${t.distance_km ? `, ${fr(t.distance_km)} km${t.round_trip ? ' aller-retour' : ''}` : ''}${t.source === 'agenda' ? ', dans ton calendrier' : ''}</div>
+    <div class="s">${when(t.depart)}${t.distance_km ? `, ${fr(t.distance_km * (t.round_trip ? 2 : 1))} km${t.round_trip ? ' aller-retour' : ''}` : ''}${t.source === 'agenda' ? ', dans ton calendrier' : ''}</div>
     ${t.headline ? `<div class="s">${esc(t.headline)}</div>` : ''}
     ${ask ? `<div class="ask wide"><div class="s">Où exactement ? J'ai supposé « ${esc(t.guess || t.where)} ».</div>
       <div class="inline" style="margin-top:8px"><input class="field" data-addr="${esc(t.uid)}" placeholder="Adresse précise, si tu veux"><button class="btn small" data-place="${esc(t.uid)}">OK</button></div>
@@ -1301,12 +1322,14 @@ function carSheet() {
   });
 }
 
-// retrouver la voiture : l'itinéraire à pied, les feux, le klaxon (8/12/2026) ; jamais d'un seul toucher
+// retrouver la voiture : la position sur Google Maps, l'itinéraire à pied, les feux, le klaxon (8/12/2026) ; jamais d'un seul toucher
 function findSheet(c, horn) {
+  const where = [capitalize(c?.place), c?.gps_age_min != null ? `position relevée ${ago(c.gps_age_min)}` : ''].filter(Boolean).join(', ');
   openSheet(`
     <h2 id="sheetTitle">Retrouver la voiture</h2>
-    <p class="sub">${c?.place ? esc(c.place.charAt(0).toUpperCase() + c.place.slice(1)) + '. ' : ''}La voiture répond en quelques secondes, parfois plus si elle dort.</p>
-    ${c?.lat ? '<button class="btn go wide" id="fWalk">Itinéraire à pied</button>' : ''}
+    <p class="sub">${where ? esc(where) + '. ' : ''}${horn ? 'La voiture répond en quelques secondes, parfois plus si elle dort.' : ''}</p>
+    ${c?.lat ? `<a class="btn go wide" href="${gmapsPin(c.lat, c.lon)}" target="_blank" rel="noopener">Voir sur Google Maps</a>
+                <button class="btn wide" id="fWalk" style="margin-top:10px">Itinéraire à pied</button>` : ''}
     ${horn ? `<button class="btn wide" id="fLights" style="margin-top:10px">Faire clignoter les feux</button>
               <button class="btn wide" id="fHorn" style="margin-top:10px">Klaxonner</button>` : ''}`, b => {
     b.querySelector('#fWalk')?.addEventListener('click', () => { location.href = mapsLink(c.lat, c.lon, true); });
@@ -1548,7 +1571,7 @@ async function viewMap() {
   const start = c?.lat ? [c.lat, c.lon] : [46.6, 2.5];
   const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: 0.25 }).setView(start, c?.lat ? 14 : 6);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
-  if (c?.lat) L.marker([c.lat, c.lon], { icon: L.divIcon({ className: '', html: '<div class="me" title="Ta voiture"></div>' }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+  if (c?.lat) L.marker([c.lat, c.lon], { icon: L.divIcon({ className: '', html: `<div class="me" title="Ta voiture">${CAR_SIDE}</div>` }), interactive: false, zIndexOffset: 1000 }).addTo(map);
   const layer = L.layerGroup().addTo(map), rings = L.layerGroup().addTo(map);
   let mode = 'auto', reliable = false, reach = false, timer = null, seq = 0;
   const msg = document.getElementById('mmsg');
@@ -1785,7 +1808,8 @@ async function loadWeek() {
   const tl = document.getElementById('trips');
   if (!tl) return;
   CAL = w.calendar || null;
-  document.getElementById('calNote').textContent = CAL?.connected ? 'Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.' : '';
+  const eveAt = w.trips.length && w.alerts?.eve_at ? w.alerts.eve_at.replace(/:00$/, ' h').replace(':', ' h ') : '';
+  document.getElementById('calNote').textContent = (eveAt ? `${w.trips.every(t => t.reminded) ? 'Chaque trajet' : 'Un trajet noté ici'} t'est rappelé la veille à ${eveAt}, même si la batterie suffit. ` : '') + (CAL?.connected ? 'Ton calendrier « Charge Voiture » est relu toutes les 5 min : un trajet ajouté, déplacé ou supprimé dans Google Agenda se retrouve ici.' : '');
   const st = w.status || {};
   document.getElementById('wk').textContent = st.status === 'none' ? 'Rien de prévu cette semaine, c\'est noté.'
     : st.status === 'answered' ? 'Semaine renseignée.' : w.snooze_until ? `Question de la semaine reportée ${when(w.snooze_until)}.` : '';
@@ -1803,9 +1827,30 @@ async function loadWeek() {
   document.getElementById('addT').onclick = () => addTripSheet(w);
 }
 
+// ce qui se passe pour un trajet noté, dans tous les cas : seulement ce que le serveur enverra vraiment
+function tripPromises(a, day) {
+  const rows = [['Noté dans Trajets', 'Il y reste jusqu\'au départ.']];
+  if (a && !a.ready) rows.push(['Aucun rappel', 'Les notifications ne sont pas réglées sur ton serveur.']);
+  else if (a) {
+    const [h, m] = (a.eve_at || '').split(':').map(Number);
+    const eve = new Date(day + 'T00:00'); eve.setDate(eve.getDate() - 1); eve.setHours(h || 0, m || 0);
+    const at = m ? `${h} h ${String(m).padStart(2, '0')}` : `${h} h`;
+    const today = eve.toDateString() === new Date().toDateString();
+    const name = today ? 'Aujourd\'hui' : eve.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, c => c.toUpperCase());
+    rows.push(!a.eve_at ? ['Pas de rappel la veille', 'Tu l\'as coupé dans Plus, Batterie et trajets.']
+      : eve > new Date() ? ['Rappel la veille', `${name} à ${at}, même si la batterie suffit.`]
+        : ['Pas de rappel la veille', `C'est trop tard : il part la veille à ${at}.`]);
+    rows.push(a.battery ? ['Alerte si la batterie ne suffit pas', 'De la veille au départ.'] : ['Pas d\'alerte de batterie', 'Tu l\'as coupée dans Plus, Batterie et trajets.']);
+  }
+  return `<div class="label">Dans tous les cas</div><div class="list">${rows.map(([t, s]) => `<div class="row"><div class="main"><div class="t">${esc(t)}</div><div class="s">${esc(s)}</div></div></div>`).join('')}</div>
+    ${CAL?.id ? '<p class="note">Ton calendrier, c\'est en plus, si tu veux : « Ajouter au calendrier » sous le trajet, une fois noté. Sans ça, tu ne perds rien.</p>' : ''}`;
+}
+
 // ajout d'un trajet : lieu, jour, moment, aller-retour
 function addTripSheet(w) {
   const sel = { where: null, day: w.days[0].date, slot: 'matin', rt: false };
+  const last = new Date(); last.setDate(last.getDate() + 364);
+  const lastDay = `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`;
   openSheet(`<h2 id="sheetTitle">Ajouter un grand trajet</h2><p class="sub">Je prépare la batterie et le préchauffage.</p><div id="add"></div>`, b => {
     const add = b.querySelector('#add');
     const draw = () => {
@@ -1815,14 +1860,18 @@ function addTripSheet(w) {
         <input class="field" id="wh" placeholder="${w.places.length ? 'ou une adresse, une ville…' : 'Adresse, ville…'}" style="margin-top:10px" autocomplete="off" aria-label="Destination" value="${esc(typedNow)}">
         <label class="label">Quel jour</label>
         <div class="chips">${w.days.map(d => `<button class="chip ${sel.day === d.date ? 'on' : ''}" data-d="${d.date}">${esc(d.label)}</button>`).join('')}</div>
+        <label class="label" for="far">ou une date plus lointaine, jusqu'à un an</label>
+        <input class="field" type="date" id="far" min="${w.days[0].date}" max="${lastDay}" value="${w.days.some(d => d.date === sel.day) ? '' : esc(sel.day)}">
         <label class="label">Départ</label>
         <div class="chips">${w.slots.map(s => `<button class="chip ${sel.slot === s ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
         <label class="toggle"><span>Aller-retour dans la journée, sans recharge sur place</span><input type="checkbox" id="rt" ${sel.rt ? 'checked' : ''}></label>
-        <button class="btn primary wide" id="addGo">Ajouter ce trajet</button>`;
+        ${tripPromises(w.alerts, sel.day)}
+        <button class="btn primary wide" id="addGo" style="margin-top:18px">Ajouter ce trajet</button>`;
       add.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { sel.where = sel.where === x.dataset.p ? null : x.dataset.p; draw(); });
       add.querySelectorAll('[data-d]').forEach(x => x.onclick = () => { sel.day = x.dataset.d; draw(); });
       add.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { sel.slot = x.dataset.s; draw(); });
       add.querySelector('#rt').onchange = e => { sel.rt = e.target.checked; };
+      add.querySelector('#far').onchange = e => { sel.day = e.target.value || w.days[0].date; draw(); };
       add.querySelector('#addGo').onclick = async () => {
         const typed = add.querySelector('#wh').value.trim();
         const where = sel.where || typed;

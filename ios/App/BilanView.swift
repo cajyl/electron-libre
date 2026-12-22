@@ -6,6 +6,7 @@ struct BilanView: View {
     @State private var month = Store.thisMonth
     @State private var error: String?
     @State private var all = false
+    @State private var editing: ChargeItem?
 
     var body: some View {
         NavigationStack {
@@ -15,7 +16,7 @@ struct BilanView: View {
                     Section {
                         hero(d)
                             .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 4))
                     }
                     Section { stats(d).listRowInsets(EdgeInsets()) }
                     charges(d)
@@ -50,6 +51,10 @@ struct BilanView: View {
                 }
             }
             .refreshable { await load() }
+            .onChange(of: store.showMonth, initial: true) { _, m in  // « Voir le bilan » d'une notification
+                if let m { month = m; store.showMonth = nil }
+            }
+            .sheet(item: $editing) { c in ChargeDetail(c: c) { await load() } }
             .task(id: "\(month)|\(store.epoch)") { all = false; await load() }
             .onChange(of: month) { _, m in  // le mois suivant ou précédent se prépare pendant qu'on lit celui-ci
                 Task { try? await store.loadMonth(Self.shift(m, -1)) }
@@ -106,7 +111,9 @@ struct BilanView: View {
                 Text("Aucune recharge connue ce mois-ci.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 let shown = all ? d.charges : Array(d.charges.prefix(4))
-                ForEach(shown) { c in ChargeRow(c: c) }
+                ForEach(shown) { c in
+                    Button { editing = c } label: { ChargeRow(c: c).contentShape(Rectangle()) }.buttonStyle(.plain)
+                }
                 if d.charges.count > 4 && !all {
                     Button("Les \(d.charges.count) recharges du mois") { withAnimation { all = true } }
                 }
@@ -193,6 +200,82 @@ private struct ChargeRow: View {
             }
             .frame(height: 5)
         }
+    }
+}
+
+/// Une recharge du mois : ses chiffres, où c'était, et ce que tu as vraiment payé.
+private struct ChargeDetail: View {
+    let c: ChargeItem
+    let changed: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var favs: [Glance.Favorite] = []
+    @State private var place: String
+    @State private var paid: String
+    @State private var busy = false
+    @State private var error: String?
+
+    init(c: ChargeItem, changed: @escaping () async -> Void) {
+        self.c = c
+        self.changed = changed
+        _place = State(initialValue: c.id_station ?? "")
+        _paid = State(initialValue: c.paid ? Amount.text(c.eur) : "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error { Section { Notice(text: error) } }
+                Section {
+                    LabeledContent("Batterie", value: "\(Fmt.num(c.soc_start)) → \(Fmt.num(c.soc_end)) %")
+                    LabeledContent("Énergie", value: "\(Fmt.num(c.kwh, 1)) kWh")
+                    if let m = c.minutes { LabeledContent("Durée", value: Dur.text(m)) }
+                    if let p = c.avg_kw { LabeledContent("Puissance moyenne", value: "\(Fmt.num(p, 1)) kW") }
+                    if let e = c.est_eur { LabeledContent("Coût estimé", value: "≈ \(Fmt.eur(e))") }
+                }
+                Section {
+                    Picker("C'était où ?", selection: $place) {
+                        Text("Je ne sais pas").tag("")
+                        ForEach(options, id: \.0) { o in Text(o.1).tag(o.0) }
+                    }
+                    .pickerStyle(.navigationLink)
+                    AmountRow(title: "Prix payé", unit: "€", hint: c.est_eur.map { Fmt.num($0, 2) } ?? "0,00", text: $paid)
+                } footer: {
+                    Text("Le prix payé, d'après ta facture, remplace l'estimation. Une borne absente de la liste : mets-la d'abord en favorite depuis sa fiche.")
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(Fmt.short(c.start))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() } else {
+                        Button("Enregistrer") { Task { await save() } }
+                            .disabled(!moved && !priced || (!paid.isEmpty && Amount.parse(paid) == nil))
+                    }
+                }
+            }
+            .task { favs = (try? await API().favorites()) ?? [] }
+        }
+    }
+
+    private var options: [(String, String)] {
+        var o = favs.map { ($0.id_station, $0.name) }
+        if let id = c.id_station, !o.contains(where: { $0.0 == id }) { o.insert((id, c.station ?? id), at: 0) }
+        return o
+    }
+    private var moved: Bool { place != (c.id_station ?? "") }
+    private var priced: Bool { Amount.parse(paid) != (c.paid ? c.eur : nil) }
+
+    private func save() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await API().annotate(c.start, station: moved && !place.isEmpty ? place : nil, clear: moved && place.isEmpty,
+                                     paid: priced ? Amount.parse(paid) : nil, clearPaid: priced && paid.isEmpty)
+            await changed()
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }
 

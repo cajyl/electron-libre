@@ -548,8 +548,9 @@ def test_clim_avant_les_departs(svc):  # noqa: F811
         assert p["auto"] is False and p["available"] and p["heat_below_c"] == 12
         assert c.post("/api/v1/climate/auto", headers=H, json={"on": True}).json()["auto"] is True
         # un départ noté : 2 °C dehors (temp_fn des tests), donc lancement 20 min avant, à la température choisie
-        r = c.post("/api/v1/climate/departure", headers=H, json={"at": "08:10", "temperature": 20}).json()
-        assert r["ok"] and "pour ton départ de 8 h 10" in r["detail"] and "20 °C" in r["detail"]
+        at = datetime.now(svc.tz) + timedelta(hours=3)
+        r = c.post("/api/v1/climate/departure", headers=H, json={"at": f"{at:%H:%M}", "temperature": 20}).json()
+        assert r["ok"] and f"pour ton départ de {at.hour} h {at:%M}" in r["detail"] and "20 °C" in r["detail"]
         dep = r["plan"]["departures"][0]
         assert any(x["manual"] and x["temp"] == 20 for x in r["plan"]["planned"])
         # le mode auto coupé : le départ noté à la main reste préparé
@@ -563,6 +564,28 @@ def test_clim_avant_les_departs(svc):  # noqa: F811
         assert c.post("/api/v1/climate/auto", headers=H, json={"on": True}).json()["auto"] is True
     finally:
         svc.cfg["api"]["token"] = None
+        svc.cfg["comfort"]["dry_run"] = False
+
+
+def test_je_pars_dans_un_quart_d_heure_lance_tout_de_suite(svc):  # noqa: F811
+    """Trop tard pour les 20 min voulues : la clim part aussitôt, au lieu de « rien ne sera lancé » (22/12/2026)."""
+    from chargeplan import comfort
+    svc.cfg["comfort"]["dry_run"] = True
+    try:
+        at = datetime.now(svc.tz) + timedelta(minutes=12)
+        detail = comfort.add_departure(svc, at)["detail"]
+        assert detail.startswith("Clim lancée à") and "rien ne sera" not in detail
+        due = svc.con.execute("SELECT key, due_ts FROM scheduled_action WHERE kind='hvac_start' AND status='pending'").fetchone()
+        assert abs((datetime.fromisoformat(due["due_ts"]) - datetime.now(svc.tz)).total_seconds()) < 60
+        # il vient de le demander : aucune notification pour confirmer
+        assert not svc.con.execute("SELECT 1 FROM reminder WHERE key=?", (due["key"] + ":ask",)).fetchone()
+        # la tâche de fond qui repasse ne repousse pas le lancement, et un départ dans 2 min ne lance rien
+        assert comfort.plan_comfort(svc, datetime.now(svc.tz) + timedelta(minutes=4)) == []
+        assert "rien ne sera lancé" in comfort.add_departure(svc, datetime.now(svc.tz) + timedelta(minutes=2))["detail"]
+    finally:
+        svc.con.execute("DELETE FROM departure")
+        svc.con.execute("DELETE FROM scheduled_action")
+        svc.con.commit()
         svc.cfg["comfort"]["dry_run"] = False
 
 

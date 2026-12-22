@@ -10,20 +10,35 @@ iPhone sous iOS 26, et Tailscale (ou une adresse https) entre l'iPhone et le ser
 
 Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Plus** plutôt qu'un menu caché.
 
-- **Voiture** (un seul écran) : la voiture, gros %, autonomie, ligne de lumière avec la limite de charge, mot du
-  jour ou, pendant une charge, sa carte (cible, heure, puissance, heure limite de débranchement et sa raison) ;
-  commandes Clim, Limite (80, 90, 100 %) et Retrouver (feux, klaxon : jamais essayés sur une vraie voiture) ; mesures
-  en grand (dedans, dehors par la météo à la voiture, compteur) ; puis ta borne, le prochain trajet et le mois, qui
-  ouvrent leur onglet. Si le serveur ne relève plus la voiture (compte Renault pas encore relié, connexion à refaire
+- **Voiture** (un seul écran) : la météo à la voiture, la voiture, gros %, autonomie, ligne de lumière avec la limite
+  de charge, mot du jour ou, pendant une charge, sa carte (cible, heure, puissance, heure limite de débranchement et sa
+  raison) ; commandes Clim, Limite (80, 90, 100 %) et Retrouver (position, Google Maps, feux et klaxon, ces deux
+  derniers jamais essayés sur une vraie voiture), **chacune avec son état dessous** (« 12 °C dedans », « 80 % »,
+  « vue il y a 38 min ») ; puis ta borne, le prochain trajet, le mois et le compteur. Une information ne s'affiche
+  qu'à un endroit (22/12/2026) : l'état de la charge, la limite et la température étaient écrits deux ou trois fois. Si le serveur ne relève plus la voiture (compte Renault pas encore relié, connexion à refaire
   environ tous les 30 jours, Renault qui limite ou ne répond plus), un bandeau le dit, avec quoi faire.
-- **Bornes** : carte Apple Plans autour de la voiture, tes favorites puis les meilleures autour ; une fiche par
-  borne (fiabilité et raisons, durée et coût jusqu'à 80 %, horaires, **Y aller** dans Plans).
+- **Bornes** : carte Apple Plans **plein écran et tiroir à trois crans**, comme Plans (22/12/2026) : tes favorites,
+  puis les meilleures autour ; filtres Toutes, Rapides, Libres ; « Chercher ici » quand tu déplaces la carte (rayon de
+  ce qu'elle montre), puis la flèche pour revenir à la voiture ; une fiche par borne (fiabilité et raisons, durée et
+  coût jusqu'à 80 %, horaires, **Y aller** dans Plans, rang de favorite, **Mon tarif**, « Tu es devant ? » pour dire
+  son état). La liste se relit seule toutes les 2 min.
 - **Trajets** : les grands trajets à venir et leur verdict (« Ça passe », « Un arrêt », « Charger avant »), puis la
-  batterie prévue sur sept jours et le moment de recharger.
+  batterie prévue sur sept jours et le moment de recharger. **+** note un trajet (adresse proposée pendant la frappe,
+  lieux gardés, jour et heure jusqu'à un an à l'avance, aller-retour) ; toucher un trajet le modifie, ou précise le lieu
+  d'un événement du calendrier. **Ajouter au calendrier** (à la création ou après, facultatif) pose l'événement directement dans
+  le calendrier relié au serveur, retrouvé par son nom (`CalendarBook`) : iOS ne laisse choisir un calendrier d'avance
+  qu'avec l'accès complet, demandé à la première case cochée ; l'appli n'en lit que la liste. Sans cet accès, la fiche
+  d'événement d'iOS s'ouvre, déjà remplie (`CalendarEditor`), et le calendrier se choisit dedans. Dans « Charge
+  Voiture », l'événement fait ensuite foi : le serveur le reconnaît à sa note et ne compte pas le trajet deux fois.
+  L'écran dit ce qui se passe **dans tous les cas** (noté, rappel la veille avec sa date, alerte de batterie :
+  `TripPromises`, d'après `alerts` du serveur, donc jamais une promesse fausse), puis le calendrier **en plus**.
 - **Bilan** : un mois, coût, km, conso, recharges, conso selon la température, ce qui a marché et ce qui est à
-  corriger.
-- **Plus** (à la manière des Réglages d'iOS) : serveur, notifications par thème, Face ID ; ce qui se règle rarement
-  ouvre l'appli web.
+  corriger. Toucher une recharge : où c'était, et ce que tu as payé.
+- **Plus** (à la manière des Réglages d'iOS) : serveur, ma voiture, mes lieux, mes tarifs, notifications par thème,
+  stationnement, Face ID.
+- **Tout se fait dans l'appli** (22/12/2026), y compris répondre à un rappel : les notifications ouvrent l'appli
+  (`electronlibre://open?path=...`, réglage « Ouvrir les rappels dans l'appli » de Plus). Restent dehors : Plans et
+  Google Maps pour conduire, et relier un appareil, réservé au navigateur principal.
 - **Bandeau de charge** au-dessus des onglets pendant une charge (le bandeau natif d'iOS 26.1, comme le mini-lecteur
   de Musique).
 - **Widgets** (écran d'accueil et écran verrouillé) et **charge en direct** (écran verrouillé, Dynamic Island).
@@ -151,16 +166,24 @@ d'iPhone se sente dans un environnement connu », comme les applis d'Apple et de
   titre maison), boutons des barres d'outils (« + » des trajets, flèches du mois), feuilles d'iOS sans fond imposé.
   **Bornes, Trajets, Bilan et Plus sont de vraies listes groupées d'iOS** (`List`, sections, en-têtes et pieds de
   section du système, `SectionHeader` quand une précision s'aligne à droite) : plus de cartes maison.
+- **Les repères de la carte des bornes** (`Pin`, `CarMark`) : capsule blanche avec le prix du kWh et les places
+  (« 0,35 2/4 ») quand une place est libre, sombre sinon ; la voiture est un disque noir cerclé de blanc, pour ne plus
+  se confondre avec une borne libre. La carte s'ouvre sur la voiture et tes favorites ; vue de loin (plus de 14 km),
+  les autres bornes deviennent des points, sinon les prix se couvraient.
+- **Le tiroir** (`Drawer`) suit le doigt, part dans le sens du geste et résiste au bout ; tiré tout en haut, la liste
+  défile, et se referme en tirant depuis son début.
 - **L'onglet Voiture, comme l'appli Tesla** : la voiture, la batterie, le mot du jour, les commandes rondes en verre,
-  puis des lignes simples posées sur le fond (`InfoRows` : charge en cours, climatisation et températures, ma borne,
-  prochain trajet, le mois, le compteur), pictogramme blanc à gauche, précision grise, valeur et chevron à droite,
+  puis des lignes simples posées sur le fond (`InfoRows` : charge en cours, ma borne, prochain trajet, le mois, le
+  compteur), pictogramme blanc à gauche, précision grise, valeur et chevron à droite,
   filet fin qui commence au texte.
 - **La jauge de la batterie** (`LightLine`) : une piste sombre et un tube de lumière jusqu'au niveau, un reflet fin sur
   le dessus ; pendant une charge, une lueur la parcourt lentement (coupée avec « Réduire les animations ») ; le trait
   de la limite de charge.
 - **La voiture** : le rendu officiel posé sur un sol éclairé comme un plateau de showroom (projecteur neutre, dégradé
   elliptique), une ombre de contact sous les pneus et un reflet net près du sol qui s'efface (45 % de sa hauteur,
-  62 % d'opacité au départ). Avant, le reflet d'une voiture sombre se perdait dans le noir.
+  62 % d'opacité au départ). Avant, le reflet d'une voiture sombre se perdait dans le noir. En mode démo, ou si le
+  serveur n'a pas de rendu, c'est la voiture dessinée de l'appli web (`Assets.xcassets/VoitureDessin.imageset`, refaite
+  par `tools/dessin_voiture.mjs`), jamais quand le serveur est seulement injoignable.
 - **L'icône** (`Icone/generer.swift`) : noire, l'éclair blanc centré avec sa lueur bleue (gardée telle quelle à la
   demande d'Augustin du 10/12/2026 : une version bleue à la manière de Mail a été essayée, puis abandonnée).
 
@@ -181,6 +204,9 @@ Une règle pour tous les écrans (10/12/2026), tenue par `Shared/Look.swift` : o
 7. **Le titre d'une section** (`SectionTitle`) : `title3` gras, une précision grise à droite au besoin.
 8. **Les barres** (recharges, conso par température) : toute la largeur de la ligne, la même échelle pour toutes.
 9. **Le texte venu du serveur** passe par `.unbreakable` : un nombre ne se sépare jamais de son unité en fin de ligne.
+10. **Les heures** s'écrivent « 19:12 » partout (`Fmt`), widgets et montre compris ; une durée, « 4 h 50 ».
+11. **Le très grand texte** : une ligne passe sa valeur dessous au lieu de la couper, les commandes rondes se mettent
+    l'une sous l'autre, les repères de la carte s'arrêtent à `xLarge`.
 
 L'icône se refait avec `swift ios/Icone/generer.swift ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png` :
 carré plein sans transparence (iOS arrondit lui-même), fond noir, l'éclair blanc centré sur sa boîte, sa lueur bleue.

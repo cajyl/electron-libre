@@ -28,6 +28,19 @@ struct RootView: View {
                     .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $store.showSettings) { SettingsView().environment(store) }
+            // le bouton d'une notification : le stationnement ou un rappel s'ouvrent par-dessus l'onglet du moment
+            .sheet(item: $store.link) { l in
+                switch l {
+                case .reminder(let key): ReminderSheet(key: key).presentationDetents([.medium, .large])
+                default:
+                    NavigationStack {
+                        ParkingPage().toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Fermer") { store.link = nil } }
+                        }
+                    }
+                    .environment(store)
+                }
+            }
             .confirmationDialog(pairTitle, isPresented: Binding(get: { store.pendingPair != nil && !store.locked },
                                                                 set: { if !$0 { store.pendingPair = nil } }),
                                 titleVisibility: .visible) {
@@ -136,8 +149,8 @@ struct ChargeSheet: View {
                         }
                         LightLine(soc: g.car.soc, height: 5)
                         ChargeCard(c: c, soc: g.car.soc, power: nil)
-                        Text("Le rappel de débranchement et la courbe de charge sont dans l'appli web.")
-                            .font(.footnote).foregroundStyle(Look.text3)
+                        UnplugReminder(c: c)
+                        ChargeCurveCard()
                     } else {
                         Text("Pas de charge en cours.").foregroundStyle(Look.text2)
                     }

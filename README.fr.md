@@ -36,8 +36,9 @@ c'est aussi une vitrine de ce qu'une petite équipe peut livrer.
   30 jours, Renault qui ne répond plus), l'appli le dit, avec quoi faire.
 - **Les trajets à venir** : un [calendrier dédié](#le-calendrier-facultatif) (« Charge Voiture ») et deux questions
   discrètes, le *mode week-end* le vendredi matin et le *mode semaine* le dimanche soir, seulement sous 50 % et si
-  rien n'est prévu. L'énergie de chaque trajet tient compte du froid, de la chaleur et de l'autoroute ; tu es prévenu
-  la veille, avec la solution.
+  rien n'est prévu. Ou note un trajet dans l'appli, jusqu'à un an à l'avance, et copie-le dans ton calendrier si tu
+  veux. L'énergie de chaque trajet tient compte du froid, de la chaleur et de l'autoroute. Chaque trajet t'est rappelé
+  la veille à 18 h, même si la batterie suffit ; si elle ne suffit pas, tu es prévenu, avec la solution.
 - **Des bornes fiables** : la base nationale ouverte (IRVE) avec l'état en direct, une note de fiabilité sur 100 avec
   ses raisons, les horaires, et **le prix pour ta voiture** (un tarif à 6 €/h à 7,4 kW, c'est 0,81 €/kWh, et c'est
   ce chiffre-là qui s'affiche). Tes bornes favorites en direct. Quel pass sortir, et où.
@@ -47,8 +48,8 @@ c'est aussi une vitrine de ce qu'une petite équipe peut livrer.
   l'appli, qui prépare la voiture avant chaque départ connu (seulement s'il fait assez froid ou chaud). Une invitation
   reçue dans ton agenda de tous les jours ne la lance jamais, et un événement annulé n'est plus un trajet. Jamais
   lancée d'un seul toucher.
-- **Retrouver la voiture** : feux, klaxon (pas encore essayés sur une vraie voiture), itinéraire à pied. La limite de
-  charge depuis le poignet.
+- **Retrouver la voiture** : sa position sur Google Maps, l'itinéraire à pied, les feux et le klaxon (pas encore
+  essayés sur une vraie voiture). La limite de charge depuis le poignet.
 - **Le bilan du mois** : ce que la recharge a vraiment coûté, la conso selon la température, ce qui a marché, ce
   qui est à corriger.
 - **Les applis** : appli web (installable), iPhone (widgets, charge en direct, Face ID), Apple Watch
@@ -199,6 +200,7 @@ Puis décommente le service `osrm` de `docker-compose.yml`, écris `services.osr
   notifications, sauvegarde) et dit quoi régler. `--notif` envoie une notification d'essai, `--poll` relève la
   voiture pour de vrai.
 - **Mettre à jour** : `git pull && docker compose up -d --build` ; la base se met à niveau toute seule.
+  L'appli iPhone, elle, se met à jour par TestFlight : si elle dit que ton serveur est plus ancien, c'est cette commande.
 - **Sauvegarde** : une copie de la base chaque nuit dans `data/backups/` (14 jours et 8 dimanches), sur le même
   disque : copie ce dossier ailleurs de temps en temps, avec `config.yaml` et `.env`.
 - **Restaurer** : `docker compose down`, puis

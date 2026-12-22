@@ -36,8 +36,9 @@ purpose: it's also a showcase of what a small team can ship.
   answering), the app says so, and what to do.
 - **Trips ahead**: a [dedicated calendar](#calendar-optional) ("Charge Voiture") plus two gentle questions, *weekend
   mode* on Friday morning and *week mode* on Sunday evening, only when the battery is under 50 % and nothing is
-  planned. Energy per trip is corrected for cold, heat and the motorway share; you're warned the day before, with the
-  fix.
+  planned. Or note a trip in the app, up to a year ahead, and copy it to your calendar if you like. Energy per trip is
+  corrected for cold, heat and the motorway share. You're reminded of every trip at 6 pm the day before, even when the
+  battery is sufficient; when it isn't, you're warned with the fix.
 - **Chargers you can trust**: the national open database (IRVE) with live status, a 0-100 reliability score with
   its reasons, opening hours, and **the price for your car** (a 6 €/hour tariff at 7.4 kW is 0.81 €/kWh, and
   that's what is shown). Your favorite chargers, live. Which pass to use where (study of public tariffs).
@@ -46,7 +47,7 @@ purpose: it's also a showcase of what a small team can ship.
 - **Climate before you leave**: "I leave at 8:10", or *auto mode*, off until you turn it on in the app, which
   prepares the car before every known departure (only when it's cold or hot enough). An invitation received in your
   everyday calendar never starts it, and a cancelled event is no longer a trip. Never launched by a single tap.
-- **Find my car**: lights, horn (not yet tried on a real car), walking directions. Charge limit from your wrist.
+- **Find my car**: its position on Google Maps, walking directions, lights and horn (not yet tried on a real car). Charge limit from your wrist.
 - **Monthly report**: what charging really cost, kWh/100 km by temperature, what went right and what to fix.
 - **Apps**: web app (installable), iPhone (widgets, Live Activity, Face ID), Apple Watch (complications),
   Android Automotive (experimental: the car's screen, reads the battery from the car itself). Pair a phone by
@@ -191,7 +192,8 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
 - **Check**: `docker compose exec chargeplan chargeplan doctor` checks everything (car, chargers, calendar,
   notifications, backup) and tells you what to fix. `--notif` sends a test notification, `--poll` reads the car for
   real.
-- **Update**: `git pull && docker compose up -d --build`; the database upgrades itself.
+- **Update**: `git pull && docker compose up -d --build`; the database upgrades itself. The iPhone app updates on its own
+  through TestFlight: if it says your server is older than the app, this is the command.
 - **Backup**: a copy of the database every night in `data/backups/` (14 days and 8 Sundays), on the same disk: copy
   that folder elsewhere from time to time, with `config.yaml` and `.env`.
 - **Restore**: `docker compose down`, then

@@ -14,6 +14,11 @@ const $ = id => document.getElementById(id);
 const call = (path, method = 'POST') => fetch(path, { method, headers: H })
   .catch(() => Promise.reject('serveur injoignable'))
   .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.detail || 'erreur ' + r.status)));
+const postJSON = (path, body) => fetch(path, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  .catch(() => Promise.reject('serveur injoignable'))
+  .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.detail || 'erreur ' + r.status)));
+const longDay = d => new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' à ' + hm(d);
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const hm = d => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const day = d => {
   const x = new Date(d), now = new Date();
@@ -79,9 +84,48 @@ async function load() {
     $('off').textContent = 'Non merci';
     $('off').onclick = () => call(`/api/session/remind?sid=${ctx.sid}&off=1`)
       .then(() => done('Pas de rappel', 'Les heures limites (frais, fermeture) restent surveillées.')).catch(fail);
+  } else if (ctx.kind === 'stationnement') {
+    parking(ctx.parking || {});
   } else {
     $('off').textContent = 'Annuler ce rappel';
     $('off').onclick = () => call('/api/reminders/off?key=' + encodeURIComponent(KEY)).then(() => done('Annulé')).catch(fail);
   }
 }
 load();
+
+// Abonnement résident (20/12/2026) : c'est payé (nouvelle date), pas encore (rappelle-moi dans X jours), ou pause
+function parking(pk) {
+  $('kind').textContent = 'Stationnement';
+  const parked = d => done('C\'est noté', d.next_reminder ? 'Prochain rappel ' + longDay(d.next_reminder) + '.' : '');
+  // c'est payé : un mois de plus par défaut, à la même heure que la fin actuelle (les périodes s'enchaînent)
+  $('paidBox').hidden = false;
+  const time = pk.end ? pk.end.slice(10, 16) : 'T22:00';
+  if (pk.end) { const d = new Date(pk.end.slice(0, 10) + 'T12:00'); d.setMonth(d.getMonth() + 1); $('paidEnd').value = ymd(d); }
+  $('paidGo').onclick = () => {
+    const v = $('paidEnd').value;
+    if (!v) return $('paidEnd').focus();
+    postJSON('/api/parking', { end: v + time }).then(parked).catch(fail);
+  };
+  // pas encore payé : rappelle-moi dans quelques jours, à l'heure du rappel
+  $('laterTitle').textContent = 'Pas encore payé ? Rappelle-moi';
+  const slots = [[1, 'Demain'], [3, '3 jours'], [7, '1 semaine'], [14, '2 semaines']];
+  document.querySelector('.grid').classList.add('two');
+  document.querySelectorAll('.slot').forEach((b, i) => {
+    b.textContent = slots[i][1];
+    b.onclick = () => call('/api/parking/snooze?days=' + slots[i][0]).then(parked).catch(fail);
+  });
+  $('atTime').hidden = true; $('atDay').hidden = false;
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  $('atDay').min = ymd(tomorrow); $('atDay').value = ymd(new Date(Date.now() + 10 * 864e5));
+  $('atGo').textContent = 'Ce jour-là';
+  $('atGo').onclick = () => {
+    const v = $('atDay').value;
+    if (!v) return $('atDay').focus();
+    call('/api/parking/snooze?until=' + v).then(parked).catch(fail);
+  };
+  // pause : plus rien jusqu'au prochain paiement noté ou à la reprise dans les réglages
+  $('off').textContent = 'Ne plus me rappeler';
+  $('off').onclick = () => call('/api/parking/pause')
+    .then(() => done('Rappels en pause', 'Plus de rappel jusqu\'à ce que tu notes un nouveau paiement, ou que tu les relances dans Plus, Stationnement.'))
+    .catch(fail);
+}

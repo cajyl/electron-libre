@@ -89,7 +89,10 @@ def test_ligne_du_trajet_batterie_basse(svc):  # noqa: F811
 def test_pas_de_trajet_voiture_garee(svc):  # noqa: F811
     _st(svc, 1, 60, data_lag=40)
     c = TestClient(create_app(svc, with_jobs=False))
-    assert c.get("/api/v1/glance").json()["drive"] is None
+    g = c.get("/api/v1/glance").json()
+    assert g["drive"] is None
+    # la position et son âge, pour « Voir sur Google Maps » (21/12/2026)
+    assert g["car"]["lat"] == 46.054 and g["car"]["lon"] == 2.120 and g["car"]["gps_age_min"] >= 41
 
 
 # ---------------------------------------------------------------- notifications d'Apple

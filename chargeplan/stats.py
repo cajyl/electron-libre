@@ -27,8 +27,29 @@ class Calibration:
     note: str
 
 
-def extract_drives(con, usable_kwh: float, temp_fn=None, days: int = 120) -> int:
-    """Reconstitue les trajets à partir des relevés et les enregistre (table `drive`)."""
+MIN_KM = 10  # en dessous, l'arrondi du % (0,87 kWh) et le chauffage pèsent plus que la route
+
+
+def _highway_share(route_fn, s, e, km: float) -> float | None:
+    """Part d'autoroute du trajet, d'après l'itinéraire entre les deux positions. None : à redemander plus tard.
+
+    Si l'itinéraire direct ne colle pas au compteur (aller-retour, détour, position en retard), on garde une part
+    moyenne plutôt qu'une fausse précision."""
+    if None in (s["lat"], s["lon"], e["lat"], e["lon"]):
+        return 0.5 if km > 40 else 0.1
+    rt = route_fn((s["lat"], s["lon"]), (e["lat"], e["lon"]))
+    if rt.approximate:
+        return None
+    if abs(rt.distance_km - km) > 0.25 * km:
+        return 0.5 if km > 40 else 0.1
+    return rt.highway_share
+
+
+def extract_drives(con, usable_kwh: float, temp_fn=None, route_fn=None, days: int = 120) -> int:
+    """Reconstitue les trajets à partir des relevés et les enregistre (table `drive`).
+
+    La température et la part d'autoroute déjà connues d'un trajet sont gardées : sans `temp_fn`, un recalcul les
+    effaçait, et la conso par température restait vide (corrigé le 22/12/2026)."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     rows = con.execute("SELECT * FROM vehicle_state WHERE ts >= ? AND mileage_km IS NOT NULL AND soc IS NOT NULL "
                        "ORDER BY ts", (since,)).fetchall()
@@ -58,14 +79,21 @@ def extract_drives(con, usable_kwh: float, temp_fn=None, days: int = 120) -> int
         if km < 3 or dsoc <= 0 or km > 900:
             continue
         hours = max(0.1, (datetime.fromisoformat(e["ts"]) - datetime.fromisoformat(s["ts"])).total_seconds() / 3600)
-        temp, src = None, None
+        old = con.execute("SELECT * FROM drive WHERE start_ts=?", (s["ts"],)).fetchone()
+        temp, src = (old["temp_c"], old["temp_source"]) if old else (None, None)
+        share = old["highway_share"] if old and old["end_ts"] == e["ts"] else None
+        if share is None and route_fn and km >= MIN_KM:
+            share = _highway_share(route_fn, s, e, km)
         if d["temps"]:
             temp, src = sum(d["temps"]) / len(d["temps"]), "voiture"
+        elif temp is not None:
+            pass
         elif temp_fn and s["lat"] is not None:
             temp = temp_fn(s["lat"], s["lon"], datetime.fromisoformat(s["ts"]))
             src = "météo" if temp is not None else None
-        con.execute("INSERT OR REPLACE INTO drive VALUES(?,?,?,?,?,?,?,?,?)",
-                    (s["ts"], e["ts"], km, dsoc / 100 * usable_kwh, s["soc"], e["soc"], km / hours, temp, src))
+        con.execute("INSERT OR REPLACE INTO drive(start_ts, end_ts, km, kwh, soc_start, soc_end, avg_kmh, temp_c, "
+                    "temp_source, highway_share) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (s["ts"], e["ts"], km, dsoc / 100 * usable_kwh, s["soc"], e["soc"], km / hours, temp, src, share))
         n += 1
     con.commit()
     return n
@@ -113,8 +141,34 @@ def totals(con, since=None, until=None) -> dict:
             "kwh_100": round(kwh / km * 100, 1) if km >= 20 else None}
 
 
-def calibrate(con, mild=(15.0, 25.0), cold_ref=15.0, hot_ref=25.0, min_km=300) -> Calibration:
-    rows = [r for r in _rows(con) if r["temp_c"] is not None and r["km"] >= 5]
+def _useful(con, highway_factor: float, since: str | None = None) -> list[dict]:
+    """Les trajets qui renseignent sur la conso, l'effet de l'autoroute enlevé (`kwh` ramené à un usage mixte)."""
+    out = []
+    for r in _rows(con, since):
+        if r["temp_c"] is None or r["km"] < MIN_KM:
+            continue
+        share = r["highway_share"] if r["highway_share"] is not None else 0.0
+        out.append({**r, "kwh": r["kwh"] / (1 + (highway_factor - 1) * share)})
+    return out
+
+
+def observed_base(con, c, days: int = 60, min_km: float = 150) -> float | None:
+    """Conso mesurée (kWh/100 km), ramenée à un usage mixte par temps doux : la même unité que `reference_kwh_100`.
+
+    Les prévisions remettent ensuite le froid et l'autoroute du trajet prévu. La moyenne brute, utilisée avant le
+    22/12/2026, les contenait déjà : ils comptaient deux fois (36,6 kWh/100 prévus pour un trajet mesuré à 26,8)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    km = kwh = 0.0
+    for r in _useful(con, c.highway_factor, since):
+        cold = min(c.cold_penalty_max, max(0.0, c.mild_temp_c - r["temp_c"]) * c.cold_penalty_per_deg)
+        hot = min(0.25, max(0.0, r["temp_c"] - c.hot_temp_c) * c.hot_penalty_per_deg)
+        km += r["km"]
+        kwh += r["kwh"] / (1 + cold + hot)
+    return kwh / km * 100 if km >= min_km else None
+
+
+def calibrate(con, mild=(15.0, 25.0), cold_ref=15.0, hot_ref=25.0, min_km=300, highway_factor=1.0) -> Calibration:
+    rows = _useful(con, highway_factor)
     km_all = sum(r["km"] for r in rows)
     if km_all < min_km:
         return Calibration(None, None, None, km_all, len(rows), False,

@@ -8,8 +8,10 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -18,6 +20,8 @@ from .chargers import haversine_km
 from . import security
 
 log = logging.getLogger(__name__)
+
+PARIS = ZoneInfo("Europe/Paris")
 
 DEFAULT_GEOCODERS = [
     "https://data.geopf.fr/geocodage/search",
@@ -85,6 +89,60 @@ def project_on_route(lat: float, lon: float, coords: list[tuple[float, float]]) 
     return best
 
 
+class RouteIndex:
+    """`project_on_route` pour des centaines de bornes le long d'un même tracé : les segments sont rangés par paquets
+    avec leur cadre, et un paquet plus loin que le meilleur point déjà trouvé (ou que `within`) n'est pas parcouru.
+    22/12/2026 : la recherche des arrêts prenait plus de la moitié du temps de la liste des trajets."""
+    PACK = 40
+
+    def __init__(self, coords: list[tuple[float, float]]):
+        self.packs, along = [], 0.0
+        k = math.cos(math.radians(sum(c[0] for c in coords) / len(coords))) if coords else 1.0
+        self.kx, self.ky = k * 111.32, 110.57
+        pts = [(lon * self.kx, lat * self.ky) for lat, lon in coords]
+        for i in range(0, max(0, len(pts) - 1), self.PACK):
+            segs = []
+            for (ax, ay), (bx, by) in zip(pts[i:i + self.PACK], pts[i + 1:i + self.PACK + 1]):
+                n = math.hypot(bx - ax, by - ay)
+                segs.append((ax, ay, bx - ax, by - ay, n, along))
+                along += n
+            xs, ys = zip(*pts[i:i + self.PACK + 1])
+            self.packs.append((min(xs), min(ys), max(xs), max(ys), segs))
+        self.length = along
+
+    def project(self, lat: float, lon: float, within: float = float("inf")) -> tuple[float, float]:
+        """(distance au tracé en km, position le long du tracé en km) ; au-delà de `within`, (infini, 0)."""
+        px, py, best = lon * self.kx, lat * self.ky, (float("inf"), 0.0)
+        for x0, y0, x1, y1, segs in self.packs:
+            if math.hypot(max(x0 - px, 0.0, px - x1), max(y0 - py, 0.0, py - y1)) > min(best[0], within):
+                continue
+            for ax, ay, dx, dy, n, along in segs:
+                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (n * n))) if n else 0.0
+                d = math.hypot(px - ax - t * dx, py - ay - t * dy)
+                if d < best[0]:
+                    best = (d, along + t * n)
+        return best
+
+
+def remember(fn, keep=lambda r: r is not None, ttl_s: float = 6 * 3600, size: int = 256):
+    """Garde en mémoire les réponses d'un service (itinéraire, adresse) : la liste des trajets les redemandait à chaque
+    ouverture. Une réponse ratée (`keep` faux) n'est jamais gardée."""
+    memo: dict = {}
+
+    def call(*args):
+        hit = memo.get(args)
+        if hit and time.monotonic() - hit[0] < ttl_s:
+            return hit[1]
+        r = fn(*args)
+        if keep(r):
+            if len(memo) >= size:
+                memo.pop(next(iter(memo)))
+            memo.pop(args, None)
+            memo[args] = (time.monotonic(), r)
+        return r
+    return call
+
+
 def bbox_of(coords, pad_km: float):
     lats = [c[0] for c in coords]
     lons = [c[1] for c in coords]
@@ -99,6 +157,8 @@ def temperature(lat: float, lon: float, when: datetime, base_url: str = "https:/
     if when - now > timedelta(days=15):  # au-delà, Open-Meteo refuse (400) : inutile de demander
         return None
     client = client or httpx.Client(timeout=20)
+    if when.tzinfo:  # les heures demandées sont celles de Paris : un relevé en temps universel lisait 1 ou 2 h trop tôt
+        when = when.astimezone(PARIS)
     day = when.date().isoformat()
     try:
         data = client.get(f"{base_url.rstrip('/')}/v1/forecast", params={

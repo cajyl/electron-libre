@@ -21,6 +21,7 @@ struct HomeView: View {
                         if let h = g.health, h.needsAttention, let t = h.text { HealthBanner(text: t) }
                         // le mot du jour (en charge : l'objectif et l'heure) ; en roulant, la ligne utile du trajet
                         BriefLine(brief: g.drive.map { Glance.Brief(title: $0.line, detail: $0.sub, tone: $0.tone) } ?? g.brief)
+                        // les boutons disent aussi où ça en est : pas de ligne qui le répète dessous (22/12/2026)
                         Controls(limit: g.limit_pct, car: g.car)
                         // sous les commandes, des lignes simples comme l'appli Tesla : pas de cadres (10/12/2026)
                         InfoRows(g: g, openStation: { station = $0 }, openCharge: { charge = true })
@@ -36,6 +37,8 @@ struct HomeView: View {
             .background(Showroom())
             .navigationTitle(g?.name ?? (store.configured ? "" : "Électron libre"))
             .navigationSubtitle(g.map(Self.subtitle) ?? "")
+            // le grand titre sur la ligne de la barre : sans vide au-dessus, et le même à chaque ouverture (22/12/2026)
+            .toolbarTitleDisplayMode(.inlineLarge)
             .refreshable { await store.refresh() }
             .sheet(item: $station) { s in
                 StationSheet(s: s)
@@ -50,7 +53,8 @@ struct HomeView: View {
     /// Sous le titre : où en est la voiture, où elle est, l'âge du relevé.
     static func subtitle(_ g: Glance) -> String {
         var parts: [String] = []
-        if g.car.charging == true { parts.append("En charge") } else if g.car.plugged == true { parts.append("Branchée") }
+        // en charge, le mot du jour le dit déjà en grand, avec l'heure
+        if g.car.plugged == true, g.brief.tone != "charge" { parts.append(g.car.charging == true ? "En charge" : "Branchée") }
         if let p = g.car.place { parts.append(p) }
         if let a = g.ageNow { parts.append(a < 2 ? "relevé à l'instant" : "relevé il y a \(Age.text(a))") }
         return parts.joined(separator: ", ").capitalizedFirstLetter
@@ -73,8 +77,18 @@ private struct Showroom: View {
 private struct Hero: View {
     let g: Glance
 
+    /// Dehors, à la voiture : la température, le temps qu'il fait et ce qui arrive.
+    private var weather: String? {
+        guard let t = g.weather?.temp ?? g.car.outside_temp else { return nil }
+        return (["\(Fmt.num(t)) °C"] + [g.weather?.label, g.weather?.trend].compactMap { $0 }).joined(separator: ", ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let w = weather {
+                Label(w, systemImage: g.weather?.symbol ?? "thermometer.medium")
+                    .font(.subheadline).foregroundStyle(Look.text2)
+            }
             CarPicture(plugged: g.car.plugged == true, charging: g.car.charging == true)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 DisplayNumber(value: Fmt.num(g.car.soc), unit: "%")
@@ -114,8 +128,9 @@ enum Age {
     }
 }
 
-/// Le rendu officiel de la voiture, gardé par le serveur, posé sur un sol noir où il se reflète.
-private struct CarPicture: View {
+/// Le rendu officiel de la voiture, gardé par le serveur, posé sur un sol noir où il se reflète. Sans rendu (mode démo,
+/// voiture que Renault n'illustre pas) : la voiture dessinée de l'appli web (ios/tools/dessin_voiture.mjs).
+struct CarPicture: View {
     let plugged: Bool
     let charging: Bool
     @State private var art: CarArt? = CarPicture.cachedArt()
@@ -177,10 +192,19 @@ private struct CarPicture: View {
     }
 
     private func load() async {
-        guard art == nil, let d = try? await API().image("droite"), let ui = UIImage(data: d) else { return }
-        if let f = Self.file { try? d.write(to: f) }
-        art = CarArt(ui)
+        if Server.isDemo { art = Self.drawing; return }  // jamais la voiture d'un ancien serveur dans la démo
+        guard art == nil else { return }
+        do {
+            let d = try await API().image("droite")
+            guard let ui = UIImage(data: d) else { return }
+            if let f = Self.file { try? d.write(to: f) }
+            art = CarArt(ui)
+        } catch APIError.http(404, _) {
+            art = Self.drawing
+        } catch {}  // hors ligne : on réessaiera, sans montrer une autre voiture que la sienne
     }
+
+    private static var drawing: CarArt? { UIImage(named: "VoitureDessin").flatMap { CarArt($0) } }
 }
 
 /// Le rendu préparé : sans marges transparentes, et la ligne où les pneus touchent le sol.
@@ -296,11 +320,30 @@ private struct Controls: View {
     @State private var climate = false
     @State private var find = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var type
+
+    /// La clim : son état quand elle tourne ou qu'un ordre est en route, sinon la température de l'habitacle.
+    private var climateDetail: String? {
+        if car.climateStoppable, let l = car.hvac_label { return l.capitalizedFirstLetter }
+        return car.inside_temp.map { "\(Fmt.num($0)) °C dedans" }
+    }
+
+    /// Où est la voiture et de quand date sa position (elle l'envoie surtout en se garant), puis ce que valent feux et klaxon.
+    private var findMessage: String {
+        var parts: [String] = []
+        if let p = car.place, let f = p.first { parts.append(f.uppercased() + p.dropFirst()) }
+        if let a = car.gps_age_min { parts.append(a < 2 ? "position relevée à l'instant" : "position relevée il y a \(Age.text(a))") }
+        let head = parts.isEmpty ? "" : parts.joined(separator: ", ") + ". "
+        return head + "La voiture répond en quelques secondes, parfois plus si elle dort."
+    }
 
     var body: some View {
-        HStack(spacing: 14) {
-            RoundControl(title: car.climateTitle, systemImage: car.climateOn ? "fan.fill" : "fan",
-                         active: car.climateOn, busy: false) { climate = true }
+        // en très grand texte, une commande par ligne : trois colonnes coupaient les mots
+        let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        line {
+            RoundControl(title: "Clim", detail: climateDetail, systemImage: car.climateOn ? "fan.fill" : "fan",
+                         active: car.climateOn) { climate = true }
             Menu {
                 ForEach([80, 90, 100], id: \.self) { p in
                     Button { Task { await store.setLimit(p) } } label: {
@@ -308,21 +351,27 @@ private struct Controls: View {
                     }
                 }
             } label: {
-                RoundLabel(title: "Limite \(limit.map { "\($0) %" } ?? "?")", systemImage: "battery.75percent",
-                           active: false, busy: false)
+                RoundLabel(title: "Limite", detail: limit.map { "\($0) %" } ?? "inconnue", systemImage: "battery.75percent",
+                           active: false)
             }
             // retrouver la voiture : jamais d'un seul toucher (le klaxon s'entend dans toute la rue)
-            RoundControl(title: "Retrouver", systemImage: "headlight.high.beam", active: false, busy: false) { find = true }
+            RoundControl(title: "Retrouver", detail: car.gps_age_min.map { $0 < 2 ? "vue à l'instant" : "vue il y a \(Age.text($0))" },
+                         systemImage: "mappin.and.ellipse", active: false) { find = true }
                 .confirmationDialog("Retrouver la voiture", isPresented: $find, titleVisibility: .visible) {
+                    if let lat = car.lat, let lon = car.lon {
+                        // lien public de Google Maps, sans clé ni frais : son appli l'ouvre si elle est installée (21/12/2026)
+                        if let u = URL(string: "https://www.google.com/maps/search/?api=1&query=" + String(format: "%.6f,%.6f", lat, lon)) {
+                            Button("Voir sur Google Maps") { openURL(u) }
+                        }
+                        if let u = URL(string: "https://maps.apple.com/?daddr=\(lat),\(lon)&dirflg=w") {
+                            Button("Itinéraire à pied") { openURL(u) }
+                        }
+                    }
                     Button("Faire clignoter les feux") { Task { await store.findCar(horn: false) } }
                     Button("Klaxonner") { Task { await store.findCar(horn: true) } }
-                    if let lat = car.lat, let lon = car.lon,
-                       let u = URL(string: "https://maps.apple.com/?daddr=\(lat),\(lon)&dirflg=w") {
-                        Button("Itinéraire à pied") { openURL(u) }
-                    }
                     Button("Annuler", role: .cancel) {}
                 } message: {
-                    Text("La voiture répond en quelques secondes, parfois plus si elle dort.")
+                    Text(findMessage)
                 }
         }
         .sheet(isPresented: $climate) {
@@ -510,36 +559,43 @@ struct ClimateSheet: View {
 
 private struct RoundControl: View {
     let title: String
+    let detail: String?
     let systemImage: String
     let active: Bool
-    let busy: Bool
     let action: () -> Void
     var body: some View {
-        Button(action: action) { RoundLabel(title: title, systemImage: systemImage, active: active, busy: busy) }
+        Button(action: action) { RoundLabel(title: title, detail: detail, systemImage: systemImage, active: active) }
             .buttonStyle(Pressable())
-            .disabled(busy)
     }
 }
 
+/// Une commande : le rond de verre, son nom, et où ça en est.
 private struct RoundLabel: View {
     let title: String
+    let detail: String?
     let systemImage: String
     let active: Bool
-    let busy: Bool
+    @Environment(\.dynamicTypeSize) private var type
+
     var body: some View {
-        VStack(spacing: 8) {
-            ZStack {
-                if busy { ProgressView() } else {
-                    Image(systemName: systemImage).font(.title2.weight(.light)).foregroundStyle(.white)
+        let big = type.isAccessibilitySize
+        let stack = big ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 8))
+        stack {
+            Image(systemName: systemImage).font(.system(size: 22, weight: .light)).foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                // le verre d'iOS 26 ; traversé par la lumière de l'énergie quand la commande est active (clim en marche)
+                .glassEffect(active ? .regular.tint(Look.charge.opacity(0.7)).interactive() : .regular.interactive(),
+                             in: .circle)
+            VStack(alignment: big ? .leading : .center, spacing: 1) {
+                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                if let detail {
+                    Text(detail.unbreakable).font(.footnote).foregroundStyle(Look.text2)
+                        .lineLimit(big ? nil : 2).multilineTextAlignment(big ? .leading : .center)
                 }
             }
-            .frame(width: 64, height: 64)
-            // le verre d'iOS 26 ; traversé par la lumière de l'énergie quand la commande est active (clim en marche)
-            .glassEffect(active ? .regular.tint(Look.charge.opacity(0.7)).interactive() : .regular.interactive(),
-                         in: .circle)
-            Text(title).font(.footnote).foregroundStyle(Look.text2).lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: big ? .leading : .center)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -552,15 +608,14 @@ struct Pressable: ButtonStyle {
     }
 }
 
-/// Sous les commandes, des lignes simples posées sur le fond, comme l'appli Tesla et les listes d'iOS : la charge en
-/// cours, la clim et les températures, ma borne, le prochain trajet, le mois, le compteur. Un toucher ouvre la fiche
-/// ou l'onglet. Les données viennent du préchargement fait à l'ouverture.
+/// Sous les commandes, des lignes simples posées sur le fond, comme l'appli Tesla et les listes d'iOS, et seulement ce
+/// qui n'est pas déjà dit plus haut (22/12/2026) : la borne où elle charge, ma borne, le prochain trajet, le mois, le
+/// compteur. Un toucher ouvre la fiche ou l'onglet. Les données viennent du préchargement fait à l'ouverture.
 private struct InfoRows: View {
     @Environment(Store.self) private var store
     let g: Glance
     let openStation: (Station) -> Void
     let openCharge: () -> Void
-    @State private var climate = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -568,10 +623,10 @@ private struct InfoRows: View {
                 charging(c)
                 Sep()
             }
-            clim
-            Sep()
-            borne
-            Sep()
+            if !chargingAtFavorite {
+                borne
+                Sep()
+            }
             trajet
             Sep()
             mois
@@ -579,33 +634,19 @@ private struct InfoRows: View {
             ShortcutRow(icon: "gauge.with.needle", label: "Compteur", title: "", sub: "",
                         value: g.car.mileage_km.map { "\(Fmt.num($0)) km" }, unit: nil, action: nil)
         }
-        .sheet(isPresented: $climate) {
-            ClimateSheet().environment(store).presentationDetents([.medium, .large])
-        }
     }
 
-    // ---- la charge en cours : la borne, l'objectif, l'heure limite, la puissance
+    /// Elle charge sur ma borne : la ligne de la charge la montre déjà.
+    private var chargingAtFavorite: Bool { store.inCharge && g.charge?.station != nil && g.charge?.station == g.favorite?.name }
+
+    // ---- la charge en cours : la borne, l'heure limite, la puissance (l'objectif et son heure sont dans le mot du jour)
     private func charging(_ c: Glance.Charge) -> some View {
         var parts: [String] = []
-        if let t = c.target_pct { parts.append("\(t) %" + (c.eta_target.map { " vers \(Fmt.hm($0))" } ?? "")) }
+        if g.brief.tone != "charge", let t = c.target_pct { parts.append("\(t) %" + (c.eta_target.map { " vers \(Fmt.hm($0))" } ?? "")) }
         if let u = c.unplug_by { parts.append("débrancher avant \(Fmt.hm(u))") }
         return ShortcutRow(icon: c.dc == true ? "bolt.fill" : "powerplug.fill", tint: AnyShapeStyle(Look.energyGlyph),
                            label: c.station ?? "Charge", title: "", sub: parts.joined(separator: ", ").capitalizedFirstLetter,
                            value: g.car.power_kw.map { "\(Fmt.num($0, $0 < 10 ? 1 : 0)) kW" }, unit: nil, action: openCharge)
-    }
-
-    // ---- la clim et les températures (dedans : la voiture ; dehors : la météo à la voiture)
-    private var clim: some View {
-        var parts: [String] = []
-        if g.car.climateStoppable, let l = g.car.hvac_label { parts.append(l) }
-        if let t = g.car.inside_temp { parts.append("\(Fmt.num(t)) °C dedans") }
-        if let t = g.car.outside_temp ?? g.weather?.temp {
-            parts.append("\(Fmt.num(t)) °C dehors" + (g.weather?.label.map { ", \($0)" } ?? ""))
-        }
-        return ShortcutRow(icon: g.car.climateOn ? "fan.fill" : "fan",
-                           tint: g.car.climateOn ? AnyShapeStyle(Look.energyGlyph) : AnyShapeStyle(.primary),
-                           label: "Climatisation", title: "", sub: parts.joined(separator: ", ").capitalizedFirstLetter,
-                           value: nil, unit: nil) { climate = true }
     }
 
     // ---- ma borne : la favorite que le serveur juge la meilleure à portée, sinon la meilleure autour
@@ -619,7 +660,7 @@ private struct InfoRows: View {
                         lit: f.free > 0) {
                 if let full { openStation(full) } else { store.goTo = .bornes }
             }
-        } else if let s = near.first {
+        } else if let s = near.first(where: { $0.reliability_label != "à éviter" }) {
             ShortcutRow(icon: "ev.charger", label: "Autour de la voiture", title: s.name,
                         sub: (s.free.flatMap { f in s.total.map { freeText(f, $0) } } ?? "\(s.dc ? "Rapide" : "Lente") \(Fmt.num(s.max_kw)) kW")
                             + (s.distance_km.map { ", à \(Dist.text($0))" } ?? ""),
@@ -641,7 +682,7 @@ private struct InfoRows: View {
             let v = Verdict.label(t)
             ShortcutRow(icon: "point.topleft.down.to.point.bottomright.curvepath", label: "Prochain trajet",
                         title: t.title + (t.leg == "aller" ? ", aller" : t.leg == "retour" ? ", retour" : ""),
-                        sub: Fmt.short(t.depart) + (t.distance_km.map { ", \(Fmt.num($0)) km" } ?? ""),
+                        sub: Fmt.short(t.depart) + (t.kmText.map { ", \($0)" } ?? ""),
                         pill: v) { store.goTo = .trajets }
         } else if let n = g.next_trip {
             ShortcutRow(icon: "point.topleft.down.to.point.bottomright.curvepath", label: "Prochain trajet", title: n.title,
@@ -695,6 +736,7 @@ private struct ShortcutRow: View {
     var pill: (String, Color)? = nil
     var lit = false
     let action: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         if let action {
@@ -713,24 +755,29 @@ private struct ShortcutRow: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.body)
-                let line = [title, sub].filter { !$0.isEmpty }.joined(separator: ", ")
-                if !line.isEmpty { Text(line.unbreakable).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                let line = title.isEmpty ? sub : sub.isEmpty ? title : "\(title), \(sub.prefix(1).lowercased() + sub.dropFirst())"
+                if !line.isEmpty { Text(line.unbreakable).font(.subheadline).foregroundStyle(.secondary).lineLimit(type.isAccessibilitySize ? nil : 2) }
+                if type.isAccessibilitySize { end }  // en très grand texte, la valeur passe dessous au lieu d'écraser le titre
             }
             Spacer(minLength: 8)
-            if let pill {
-                Pill(text: pill.0, color: pill.1)
-            } else if let value {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(value).font(.body).monospacedDigit().foregroundStyle(.secondary)
-                    if let unit { Text(unit).font(.caption).foregroundStyle(.tertiary) }
-                }
-            }
+            if !type.isAccessibilitySize { end }
             if chevron {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var end: some View {
+        if let pill {
+            Pill(text: pill.0, color: pill.1)
+        } else if let value {
+            VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
+                Text(value).font(.body).monospacedDigit().foregroundStyle(.secondary)
+                if let unit { Text(unit).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
     }
 }
 

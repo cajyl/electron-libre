@@ -132,6 +132,12 @@ def _tariff(con, tarif_ids_json: str | None):
     return None
 
 
+def _empty_tariff(t, st: dict) -> bool:
+    """Un tarif publié tout à zéro sur une borne qui ne se dit pas gratuite : un champ laissé vide, pas un cadeau
+    (22 points le 22/12/2026, dont 21 de Bump au texte « Inconnu » ; « 0,00 € » s'affichait et attirait l'arrêt)."""
+    return not st.get("free") and all(not float(c.get("price") or 0) for e in t.elements for c in e.components)
+
+
 def _type_tariff(con, id_station: str | None, dc: bool):
     """Tarif publié pour les points du bon type (AC ou DC), le plus puissant d'abord."""
     if not id_station:
@@ -160,7 +166,7 @@ def pricing_for(con, rules: list[NetworkRule], st: dict, dc: bool, at: datetime
     if rule and rule.personal:
         return from_rule(rule, "manuel")
     t = _type_tariff(con, st.get("id_station"), dc)  # prix publié par l'opérateur (QualiCharge)
-    if t is not None:
+    if t is not None and not _empty_tariff(t, st):
         disp = tariff_to_simple(t, at)
         disp.source, disp.confidence = "qualicharge", 0.9
         disp.notes = list(disp.notes) + ["prix publié par l'opérateur (QualiCharge, données ouvertes)"]
@@ -168,7 +174,7 @@ def pricing_for(con, rules: list[NetworkRule], st: dict, dc: bool, at: datetime
     if rule:
         return from_rule(rule, "manuel")
     t = _tariff(con, st.get("tarif_ids"))
-    if t is not None:
+    if t is not None and not _empty_tariff(t, st):
         return t, None, "irve_v3", tariff_to_simple(t, at)
     text = (_type_text(con, st["id_station"], dc) if st.get("id_station") else None) or st.get("tariff_text")
     t = parse_structured(text)

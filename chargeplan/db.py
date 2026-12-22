@@ -150,6 +150,7 @@ MIGRATIONS = {
     "reminder": {"condition": "TEXT", "kind": "TEXT"},
     "charge_session": {"remind": "TEXT"},
     "departure": {"temp_c": "REAL"},
+    "drive": {"highway_share": "REAL"},  # part d'autoroute (22/12/2026), pour ne pas la compter deux fois
     "charge_history": {"id_station": "TEXT", "station_source": "TEXT", "paid_eur": "REAL", "note": "TEXT"},
     "checkin": {"id_pdc": "TEXT"},
     "device": {"role": "TEXT"},   # 'owner' : le navigateur principal (accueil d'un serveur neuf, 9/12/2026)

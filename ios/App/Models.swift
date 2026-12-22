@@ -27,7 +27,7 @@ struct Station: Codable, Identifiable, Equatable {
     var id: String { id_station }
 }
 
-struct TripItem: Codable, Identifiable, Equatable {
+struct TripItem: Codable, Equatable {
     var title: String
     var depart: String?
     var distance_km: Double?
@@ -39,8 +39,26 @@ struct TripItem: Codable, Identifiable, Equatable {
     var verdict: String?
     var headline: String?
     var needs_place: Bool
+    // de quoi le changer dans l'appli (serveur du 22/12/2026 ; absents d'un serveur plus ancien)
+    /// Un trajet noté dans l'appli.
+    var id: Int?
+    /// Un événement du calendrier, et le lieu supposé d'après son titre.
+    var uid: String?
+    var guess: String?
+    var place: String?
+    var address: String?
+    var lat: Double?
+    var lon: Double?
+    /// Rappelé la veille.
+    var reminded: Bool? = nil
 
-    var id: String { "\(title)|\(depart ?? "")|\(leg ?? "")" }
+    /// Les kilomètres à rouler : l'API donne la distance d'un aller, un aller-retour en fait deux.
+    var kmText: String? {
+        distance_km.map { "\(Fmt.num($0 * (round_trip ? 2 : 1))) km\(round_trip ? " aller-retour" : "")" }
+    }
+
+    /// L'identité d'une ligne : un séjour en a deux (aller et retour).
+    var row: String { "\(id ?? 0)|\(title)|\(depart ?? "")|\(leg ?? "")" }
 }
 
 struct Forecast: Codable, Equatable {
@@ -60,6 +78,31 @@ struct Trips: Codable, Equatable {
     var trips: [TripItem]
     var forecast: Forecast?
     var calendar_connected: Bool
+    /// Le nom du calendrier relié au serveur : l'appli le retrouve parmi ceux de l'iPhone.
+    var calendar_name: String? = nil
+    /// Ce qui partira vraiment pour un trajet (serveur du 22/12/2026).
+    var alerts: TripAlerts? = nil
+}
+
+/// Les rappels d'un trajet, réglages compris : l'appli ne promet que ce que le serveur enverra.
+struct TripAlerts: Codable, Equatable {
+    var ready: Bool
+    /// L'heure du rappel la veille (« 18:00 »), rien s'il est coupé.
+    var eve_at: String?
+    var battery: Bool
+
+    /// « 18 h », « 18 h 30 ».
+    var eveText: String? {
+        guard let p = eve_at?.split(separator: ":"), p.count == 2, let h = Int(p[0]), let m = Int(p[1]) else { return nil }
+        return m == 0 ? "\(h) h" : "\(h) h \(String(format: "%02d", m))"
+    }
+
+    /// Le moment du rappel pour ce départ ; rien s'il est coupé.
+    func eve(of depart: Date) -> Date? {
+        guard let p = eve_at?.split(separator: ":"), p.count == 2, let h = Int(p[0]), let m = Int(p[1]),
+              let d = Calendar.current.date(byAdding: .day, value: -1, to: depart) else { return nil }
+        return Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: d)
+    }
 }
 
 struct ChargeItem: Codable, Identifiable, Equatable {
@@ -75,6 +118,9 @@ struct ChargeItem: Codable, Identifiable, Equatable {
     var avg_kw: Double?
     var eur: Double?
     var paid: Bool
+    var id_station: String?
+    var station_source: String?
+    var est_eur: Double?
 
     var id: String { start }
 }
@@ -146,61 +192,68 @@ struct ClimatePlan: Codable, Equatable {
 struct DepartureOut: Codable { var ok: Bool; var detail: String; var plan: ClimatePlan }
 
 extension API {
-    private func decode<T: Decodable>(_ type: T.Type, _ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> T {
+    func fetch<T: Decodable>(_ type: T.Type, _ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await send(try request(path, method: method, body: body)))
     }
 
     /// Les bornes autour de la voiture : favorites d'abord, puis les meilleures autres.
     func near(limit: Int = 14) async throws -> [Station] {
-        if demo { return Station.demo }
-        return try await decode([Station].self, "/api/v1/chargers/near?limit=\(limit)&radius_km=8")
+        if demo { return DemoBox.stations }
+        return try await fetch([Station].self, "/api/v1/chargers/near?limit=\(limit)&radius_km=8")
+    }
+
+    /// Les bornes autour d'un autre point (« Chercher ici » sur la carte). Le point ne va qu'à ton serveur.
+    func near(lat: Double, lon: Double, radius: Double, limit: Int) async throws -> [Station] {
+        if demo { return DemoBox.stations }
+        let q = String(format: "lat=%.4f&lon=%.4f&radius_km=%.0f&limit=%d", locale: Locale(identifier: "en_US_POSIX"), lat, lon, radius, limit)
+        return try await fetch([Station].self, "/api/v1/chargers/near?" + q)
     }
 
     func trips() async throws -> Trips {
-        if demo { return .demo }
-        return try await decode(Trips.self, "/api/v1/trips")
+        if demo { var t = Trips.demo; t.trips = (t.trips + DemoBox.trips).sorted { ($0.depart ?? "") < ($1.depart ?? "") }; return t }
+        return try await fetch(Trips.self, "/api/v1/trips")
     }
 
     func month(_ m: String) async throws -> Month {
         if demo { return .demo(m) }
-        return try await decode(Month.self, "/api/v1/month?m=\(m)")
+        return try await fetch(Month.self, "/api/v1/month?m=\(m)")
     }
 
     func climate() async throws -> ClimatePlan {
         if demo { return .demo }
-        return try await decode(ClimatePlan.self, "/api/v1/climate")
+        return try await fetch(ClimatePlan.self, "/api/v1/climate")
     }
 
     func setClimateAuto(_ on: Bool) async throws -> ClimatePlan {
         if demo { var p = ClimatePlan.demo; p.auto = on; return p }
-        return try await decode(ClimatePlan.self, "/api/v1/climate/auto", method: "POST", body: ["on": on])
+        return try await fetch(ClimatePlan.self, "/api/v1/climate/auto", method: "POST", body: ["on": on])
     }
 
     /// « Je pars à 8 h 10 » : la voiture sera prête (si le temps le demande).
     func addDeparture(_ hhmm: String, temperature: Double) async throws -> DepartureOut {
         if demo { return DepartureOut(ok: true, detail: "Départ de \(hhmm) noté (démo, rien envoyé)", plan: .demo) }
-        return try await decode(DepartureOut.self, "/api/v1/climate/departure", method: "POST",
+        return try await fetch(DepartureOut.self, "/api/v1/climate/departure", method: "POST",
                                 body: ["at": hhmm, "temperature": temperature])
     }
 
     func removeDeparture(_ id: Int) async throws -> ClimatePlan {
         if demo { return .demo }
-        return try await decode(ClimatePlan.self, "/api/v1/climate/departure/\(id)", method: "DELETE")
+        return try await fetch(ClimatePlan.self, "/api/v1/climate/departure/\(id)", method: "DELETE")
     }
 
     func skipClimate(_ key: String) async throws -> ClimatePlan {
         if demo { var p = ClimatePlan.demo; p.planned.removeAll { $0.key == key }; return p }
-        return try await decode(ClimatePlan.self, "/api/v1/climate/skip", method: "POST", body: ["key": key])
+        return try await fetch(ClimatePlan.self, "/api/v1/climate/skip", method: "POST", body: ["key": key])
     }
 
     func notifications() async throws -> [Notif] {
         if demo { return Notif.demo }
-        return try await decode([Notif].self, "/api/v1/notifications")
+        return try await fetch([Notif].self, "/api/v1/notifications")
     }
 
     func setNotification(_ kind: String, _ on: Bool) async throws -> [Notif] {
         if demo { return Notif.demo.map { var n = $0; if n.kind == kind { n.on = on }; return n } }
-        return try await decode([Notif].self, "/api/v1/notifications", method: "POST", body: [kind: on])
+        return try await fetch([Notif].self, "/api/v1/notifications", method: "POST", body: [kind: on])
     }
 }
 
@@ -240,7 +293,8 @@ extension Trips {
                      needs_place: false),
         ], forecast: Forecast(pct_per_day: 12.4, floor: 20, charge_by: at(84), advise: at(72), reason: "sous 20 % pendant le week-end",
                               basis: "à ton rythme des 50 derniers jours (12,4 % par jour)", points: pts,
-                              trips: [.init(t: Demo.iso(Demo.weekendOut), title: "Montagne", soc_before: 52)]), calendar_connected: true)
+                              trips: [.init(t: Demo.iso(Demo.weekendOut), title: "Montagne", soc_before: 52)]), calendar_connected: true, calendar_name: "Charge Voiture",
+                              alerts: TripAlerts(ready: true, eve_at: "18:00", battery: true))
     }
 }
 
@@ -264,7 +318,8 @@ extension Month {
 extension Notif {
     static let demo: [Notif] = [
         Notif(kind: "soir_dehors", group: "batterie", title: "Rappel du soir, hors de chez toi", help: "Exemple : voiture pas branchée loin de la maison.", on: true),
-        Notif(kind: "trajet", group: "batterie", title: "Avant un grand trajet", help: "Exemple : la veille d'un départ.", on: true),
+        Notif(kind: "veille", group: "batterie", title: "Rappel la veille d'un trajet", help: "Exemple : à 18 h, même si la batterie suffit.", on: true),
+        Notif(kind: "trajet", group: "batterie", title: "Batterie trop basse pour un trajet", help: "Exemple : de la veille au départ.", on: true),
         Notif(kind: "branchement", group: "charge", title: "Question du branchement", help: "Exemple : 5 min après le branchement.", on: true),
         Notif(kind: "fin_charge", group: "charge", title: "Fin de charge", help: "Exemple : objectif atteint.", on: false),
         Notif(kind: "stationnement", group: "stationnement", title: "Fin de l'abonnement de stationnement", help: "Exemple : quelques jours avant.", on: true),

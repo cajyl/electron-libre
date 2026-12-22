@@ -179,18 +179,22 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
     api = svc.cfg["api"]
     planned = []
     home = svc.car_place() or svc.home_place()
-    for d in departures(svc, now, trips=auto_on(svc)):
+    for d in departures(svc, now, hours=25, trips=auto_on(svc)):  # 25 : « 8 h 10 » dit à 8 h 07 vaut pour demain
         temp = svc.temp_fn(home.lat, home.lon, d["depart"]) if home else None
         lead, why = lead_minutes(temp, cfg)
         key = f"hvac:{d['id']}:{d['depart']:%Y%m%d%H%M}"
         if lead is None:
             continue
         start = d["depart"] - timedelta(minutes=lead)
-        if start < now - timedelta(minutes=2):
-            continue
         row = svc.con.execute("SELECT status FROM scheduled_action WHERE key=?", (key,)).fetchone()
         if row and row["status"] != "pending":
             continue
+        late = start < now - timedelta(minutes=2)
+        if late:
+            # « Je pars dans un quart d'heure » : trop tard pour le temps voulu, mais mieux vaut chauffer un peu
+            if not d.get("manual") or row or d["depart"] < now + timedelta(minutes=5):
+                continue
+            start = now
         payload = {"temp": d.get("temp") or cfg["target_temp_c"], "title": d["title"],
                    "depart": d["depart"].isoformat(), "why": why}
         svc.con.execute(
@@ -199,6 +203,9 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
             "WHERE scheduled_action.status='pending'",
             (key, _utc(start), "hvac_start", json.dumps(payload), _utc(now)))
         svc.con.commit()
+        planned.append(key)
+        if late:
+            continue  # il vient de le demander : rien à confirmer
         notify.schedule(svc.con, f"{key}:ask", start - timedelta(minutes=cfg["notice_min"]),
                         f"{'Clim' if 'clim' in why else 'Chauffage'} à {start:%H:%M} pour {d['title']}",
                         f"Départ {d['depart']:%H:%M}, {why}. Je lance à {start:%H:%M} ({payload['temp']:g} °C visés).",
@@ -206,7 +213,6 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
                             notify.action_http("Pas cette fois", api, f"/api/comfort/skip?key={key}"),
                             notify.action_http("Lancer maintenant", api, f"/api/comfort/start?key={key}"),
                         ], kind="prechauffage")
-        planned.append(key)
     return planned
 
 

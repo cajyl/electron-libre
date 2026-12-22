@@ -25,6 +25,7 @@
   .primary { width:100%; background:var(--accent); color:#fff; font-weight:600; border-radius:999px; padding:15px 16px; }
   .primary small { display:block; font-weight:400; opacity:.85; font-size:14px; margin-top:2px; }
   .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .grid.two { grid-template-columns:repeat(2, 1fr); }
   .slot { background:var(--card); color:var(--fg); border:0; border-radius:999px; padding:13px 6px; font-weight:600; font-size:16px; }
   .slot:active, .primary:active, .quiet:active { transform:scale(.98); }
   .at { display:flex; gap:8px; margin-top:8px; }
@@ -35,6 +36,7 @@
   .done .tick { width:56px; height:56px; border-radius:50%; background:var(--ok); color:#fff; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
   .done p { margin:6px 0 0; color:var(--muted); }
   .err { color:var(--warn); margin-top:12px; text-align:center; }
+  .hint { color:var(--muted); font-size:14px; margin:8px 16px 0; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -52,6 +54,15 @@
       <button class="primary" id="atTarget"></button>
     </div>
 
+    <div id="paidBox" hidden>
+      <h2>C'est payé</h2>
+      <div class="at">
+        <input type="date" id="paidEnd" aria-label="Nouvelle date de fin">
+        <button id="paidGo">Enregistrer</button>
+      </div>
+      <p class="hint">La nouvelle date de fin de l'abonnement. Les rappels reprendront avant elle.</p>
+    </div>
+
     <h2 id="laterTitle">Rappelle-moi</h2>
     <div class="grid">
       <button class="slot" data-min="15">15 min</button>
@@ -61,6 +72,7 @@
     </div>
     <div class="at">
       <input type="time" id="atTime" aria-label="À quelle heure">
+      <input type="date" id="atDay" aria-label="Quel jour" hidden>
       <button id="atGo">À cette heure</button>
     </div>
 

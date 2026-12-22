@@ -16,6 +16,8 @@ struct Glance: Codable, Equatable {
         var hvac: String?
         var lat: Double?
         var lon: Double?
+        /// Âge de la position, en minutes : la voiture l'envoie surtout en se garant (21/12/2026). Absent d'un serveur plus ancien.
+        var gps_age_min: Double?
         /// Ce qu'on peut affirmer de la clim (8/12/2026) : on, on_stale, starting, stopping, off ; nil si on ne sait rien.
         var hvac_state: String?
         var hvac_label: String?
@@ -48,6 +50,10 @@ struct Glance: Codable, Equatable {
         var eta_full: String?
         var unplug_by: String?
         var unplug_reason: String?
+        /// Le rappel de débranchement (serveur du 22/12/2026) : la session, le choix fait, l'heure programmée.
+        var id: Int?
+        var remind: String?
+        var remind_at: String?
     }
 
     struct Brief: Codable, Equatable {
@@ -167,11 +173,11 @@ struct Glance: Codable, Equatable {
             v: 1, updated_at: at(0), name: "Scénic E-Tech",
             car: Car(soc: 64, range_km: 262, plugged: true, charging: true, power_kw: 21.4, place: "à la borne",
                      age_min: 1, mileage_km: 18505, inside_temp: 12, outside_temp: 2, hvac: "off",
-                     lat: Demo.center.lat, lon: Demo.center.lon),
+                     lat: Demo.center.lat, lon: Demo.center.lon, gps_age_min: 38),
             limit_pct: 80,
             charge: Charge(station: "Parking du Marché", dc: true, started: at(-34), start_soc: 41, target_pct: 80,
                            eta_target: at(26), eta_full: at(118), unplug_by: at(31),
-                           unplug_reason: "facturé à la minute : jusqu'à 80 %, au-delà le kWh coûterait 0,39 €"),
+                           unplug_reason: "facturé à la minute : jusqu'à 80 %, au-delà le kWh coûterait 0,39 €", id: 1),
             brief: Brief(title: "En charge, 80 % vers \(Fmt.hm(at(26))).", detail: "Tu pars vendredi soir : largement assez.",
                          tone: "charge"),
             next_trip: Trip(title: "Week-end à la montagne", depart: Demo.iso(Demo.weekendOut), soc_needed: 38, verdict: "ok",

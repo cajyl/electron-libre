@@ -14,10 +14,10 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from . import comfort, db, favorites, insights, monthly, notify, session, weekly
+from . import agenda, comfort, db, favorites, insights, monthly, notify, nudges, session, weekly
 from .vehicle import VehicleState, latest_state, store_state
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ class Car(BaseModel):
     hvac_ts: str | None = Field(None, description="Heure du dernier état de la clim envoyé par la voiture")
     lat: float | None = Field(None, description="Dernière position connue de la voiture")
     lon: float | None = None
+    gps_age_min: float | None = Field(None, description="Âge de cette position, en minutes : la voiture l'envoie surtout en "
+                                                        "se garant (ajouté le 21/12/2026)")
 
 
 class Charge(BaseModel):
@@ -55,6 +57,10 @@ class Charge(BaseModel):
     eta_full: str | None = Field(None, description="Heure prévue de 100 % (ISO 8601)")
     unplug_by: str | None = Field(None, description="Heure limite de débranchement (ISO 8601)")
     unplug_reason: str | None = None
+    # 22/12/2026 : de quoi régler le rappel de débranchement dans l'appli (POST /session/remind?sid=...)
+    id: int | None = None
+    remind: str | None = Field(None, description="target (à l'objectif), time (à une heure), off, ou rien de choisi")
+    remind_at: str | None = Field(None, description="Heure du rappel de débranchement déjà programmé")
 
 
 class Brief(BaseModel):
@@ -323,6 +329,8 @@ class PushOut(BaseModel):
 
 class SettingsIn(BaseModel):
     poll_driving: bool | None = Field(None, description="Relevé serré (5 min) quand la voiture est éveillée")
+    app_links: bool | None = Field(None, description="Les boutons des notifications ouvrent l'appli de l'iPhone "
+                                                     "(electronlibre://open?path=...) plutôt que le navigateur")
 
 
 class SettingsOut(BaseModel):
@@ -331,6 +339,7 @@ class SettingsOut(BaseModel):
     awake: bool = Field(False, description="La voiture est éveillée (ou annoncée) en ce moment")
     moving: bool = False
     quota_hits: int = Field(0, description="Refus de Renault pour excès de demandes, depuis le début")
+    app_links: bool | None = Field(None, description="Voir SettingsIn ; null : jamais choisi (le navigateur)")
 
 
 class AwakeIn(BaseModel):
@@ -354,7 +363,7 @@ class TripItem(BaseModel):
     """Un grand trajet à venir (calendrier « Charge Voiture » ou question de la semaine), avec son verdict."""
     title: str
     depart: str | None = Field(None, description="Heure de départ (ISO 8601)")
-    distance_km: float | None = None
+    distance_km: float | None = Field(None, description="Distance d'un aller ; un aller-retour en fait deux")
     round_trip: bool = Field(False, description="Aller-retour dans la journée, sans recharge sur place")
     leg: str | None = Field(None, description="aller ou retour pour un séjour, sinon rien")
     nights: int | None = Field(None, description="Nuits sur place pour un séjour")
@@ -362,7 +371,23 @@ class TripItem(BaseModel):
     soc_needed: float | None = Field(None, description="% conseillé au départ")
     verdict: str | None = Field(None, description="ok, charge_home, stop, charge_before, en_charge, retour, prevoir...")
     headline: str | None = None
-    needs_place: bool = Field(False, description="Lieu deviné : à préciser dans l'appli web")
+    needs_place: bool = Field(False, description="Lieu deviné : à préciser (POST /agenda/place avec uid)")
+    # 22/12/2026 : de quoi changer un trajet dans l'appli
+    id: int | None = Field(None, description="Trajet noté dans l'appli : PUT ou DELETE /planned/{id}")
+    uid: str | None = Field(None, description="Événement du calendrier : POST /agenda/place")
+    guess: str | None = Field(None, description="Lieu supposé d'après l'événement")
+    place: str | None = Field(None, description="Nom du lieu d'un trajet noté")
+    address: str | None = None
+    lat: float | None = None
+    lon: float | None = None
+    reminded: bool = Field(False, description="Rappelé la veille (voir alerts.eve_at)")
+
+
+class TripAlerts(BaseModel):
+    """Ce qui partira vraiment pour un trajet, réglages compris (22/12/2026)."""
+    ready: bool = Field(False, description="Les notifications sont configurées sur le serveur")
+    eve_at: str | None = Field(None, description="Heure du rappel la veille (HH:MM), rien s'il est coupé")
+    battery: bool = Field(False, description="Alerte si la batterie ne suffit pas")
 
 
 class ForecastPoint(BaseModel):
@@ -391,7 +416,9 @@ class Forecast(BaseModel):
 class Trips(BaseModel):
     trips: list[TripItem]
     forecast: Forecast | None = None
+    alerts: TripAlerts | None = None
     calendar_connected: bool = False
+    calendar_name: str | None = Field(None, description="Nom du calendrier relié : l'appli le retrouve sur le téléphone")
 
 
 class ChargeItem(BaseModel):
@@ -408,6 +435,10 @@ class ChargeItem(BaseModel):
     avg_kw: float | None = None
     eur: float | None = Field(None, description="Prix payé s'il est connu, sinon estimé")
     paid: bool = Field(False, description="eur est le prix réellement payé")
+    # 22/12/2026 : de quoi annoter une recharge dans l'appli (POST /charges/annotate, start_ts = start)
+    id_station: str | None = None
+    station_source: str | None = Field(None, description="« suivie par l'appli » ou « indiquée par toi »")
+    est_eur: float | None = Field(None, description="Coût estimé, même quand le prix payé est connu")
 
 
 class TempBar(BaseModel):
@@ -466,6 +497,8 @@ def _favorite(svc, car_lat, car_lon) -> Favorite | None:
         return None
     best = None
     for it in f.get("items") or []:
+        if (it.get("reliability") or {}).get("usable") is False:
+            continue  # dite en panne ou démontée : la suivante de tes favorites, pas celle-là
         rt = it.get("realtime") or {}
         cand = Favorite(id_station=it["id_station"], name=it.get("name") or it["id_station"], rank=it.get("rank") or 0,
                         distance_km=it.get("distance_km"), free=int(rt.get("free") or 0),
@@ -496,7 +529,7 @@ def glance(svc, now: datetime | None = None) -> Glance:
               power_kw=c.get("power_kw"), place=c.get("place"), age_min=c.get("age_min"),
               mileage_km=c.get("mileage_km"), inside_temp=c.get("inside_temp"), outside_temp=c.get("outside_temp"),
               hvac=c.get("hvac"), hvac_state=c.get("hvac_state"), hvac_label=c.get("hvac_label"),
-              hvac_ts=c.get("hvac_ts"), lat=c.get("lat"), lon=c.get("lon"))
+              hvac_ts=c.get("hvac_ts"), lat=c.get("lat"), lon=c.get("lon"), gps_age_min=c.get("gps_age_min"))
     charge = None
     sess = session.current(svc)
     if sess:
@@ -504,7 +537,10 @@ def glance(svc, now: datetime | None = None) -> Glance:
         charge = Charge(station=sess.get("station_name"), dc=bool(sess.get("dc")), started=sess.get("start_ts"),
                         start_soc=sess.get("start_soc"), target_pct=adv.get("target_soc"),
                         eta_target=adv.get("eta_target"), eta_full=adv.get("eta_full"),
-                        unplug_by=adv.get("unplug_by"), unplug_reason=adv.get("unplug_reason"))
+                        unplug_by=adv.get("unplug_by"), unplug_reason=adv.get("unplug_reason"),
+                        id=sess.get("id"), remind=sess.get("remind"),
+                        remind_at=next((_iso(x["due_ts"]) for x in sess.get("reminders") or []
+                                        if x["key"] == nudges.unplug_key(sess["id"])), None))
     b = insights.brief(svc, now)
     trips = svc.upcoming_trip_list(48, now=now)
     return Glance(updated_at=now.astimezone(timezone.utc).isoformat(timespec="seconds"), name=car_name(svc, h),
@@ -562,7 +598,9 @@ def trips(svc, now: datetime | None = None) -> Trips:
                             round_trip=bool(t.get("round_trip")), leg=t.get("leg"), nights=(t.get("stay") or {}).get("nights"),
                             source=t.get("source"), soc_needed=t.get("soc_needed"),
                             verdict=getattr(p, "verdict", None), headline=getattr(p, "headline", None),
-                            needs_place=bool(t.get("needs_place"))))
+                            needs_place=bool(t.get("needs_place")), id=t.get("pid"), uid=t.get("uid"),
+                            guess=t.get("guess"), place=t.get("place"), address=t.get("address"), lat=t.get("lat"),
+                            lon=t.get("lon"), reminded=bool(t.get("reminded"))))
     fc = None
     f = (insights.brief(svc, now) or {}).get("forecast")
     if f and f.get("points"):
@@ -572,7 +610,8 @@ def trips(svc, now: datetime | None = None) -> Trips:
                       points=[ForecastPoint(t=x["t"], soc=x["soc"]) for x in f["points"]],
                       trips=[ForecastTrip(t=x["t"], title=x.get("title") or "", soc_before=x.get("soc_before"))
                              for x in f.get("trips") or []])
-    return Trips(trips=out, forecast=fc, calendar_connected=bool(svc.cfg["agenda"].get("ical_url")))
+    ical = svc.cfg["agenda"].get("ical_url")
+    return Trips(trips=out, forecast=fc, alerts=TripAlerts(**w["alerts"]), calendar_connected=bool(ical), calendar_name=agenda.calendar_name(ical) if ical else None)
 
 
 def month(svc, m: str) -> Month:
@@ -591,14 +630,15 @@ def month(svc, m: str) -> Month:
                                      fast=bool(c.get("fast")), soc_start=c.get("soc_start"), soc_end=c.get("soc_end"),
                                      kwh=c.get("kwh"), minutes=c.get("minutes"), avg_kw=c.get("avg_kw"),
                                      eur=c["paid_eur"] if c.get("paid_eur") is not None else c.get("est_eur"),
-                                     paid=c.get("paid_eur") is not None) for c in inm],
+                                     paid=c.get("paid_eur") is not None, id_station=c.get("id_station"),
+                                     station_source=c.get("station_source"), est_eur=c.get("est_eur")) for c in inm],
                  by_temperature=[TempBar(label=b["label"], kwh_100=b["kwh_100"]) for b in r.get("by_temperature") or []
                                  if b.get("kwh_100") is not None],
                  good=list(r.get("good") or []), bad=[Fix(what=b["what"], eur=b.get("eur")) for b in r.get("bad") or []])
 
 
 # les notifications rangées par thème, comme l'onglet Plus de l'appli web
-NOTIF_GROUPS = {"soir_dehors": "batterie", "soir_maison": "batterie", "trajet": "batterie", "semaine": "batterie", "weekend": "batterie",
+NOTIF_GROUPS = {"soir_dehors": "batterie", "soir_maison": "batterie", "veille": "batterie", "trajet": "batterie", "semaine": "batterie", "weekend": "batterie",
                 "batterie_basse": "batterie", "branchement": "charge", "heure_limite": "charge", "fin_charge": "charge",
                 "anomalie": "charge", "stationnement": "stationnement"}
 
@@ -655,9 +695,9 @@ def router(svc, auth: Callable) -> APIRouter:
         return glance(svc).charge
 
     @r.get("/favorites", response_model=list[Favorite], summary="Bornes favorites à proximité de la voiture")
-    async def get_favorites():
+    async def get_favorites(radius_km: float = Query(favorites.RADIUS_KM, gt=0, le=2000)):
         st = latest_state(svc.con)
-        f = favorites.items(svc, st.lat if st else None, st.lon if st else None)
+        f = favorites.items(svc, st.lat if st else None, st.lon if st else None, radius_km)
         return [Favorite(id_station=i["id_station"], name=i.get("name") or i["id_station"], rank=i.get("rank") or 0,
                          distance_km=i.get("distance_km"), free=int((i.get("realtime") or {}).get("free") or 0),
                          total=int((i.get("realtime") or {}).get("total") or 0), eur_kwh=i.get("eur_kwh"),
@@ -910,7 +950,8 @@ def router(svc, auth: Callable) -> APIRouter:
                                          "eveillee": v.get("poll_minutes_driving") or 0,
                                          "maintenant": drive.poll_minutes(svc)},
                            awake=ds["awake"], moving=ds["moving"],
-                           quota_hits=int(db.get_meta(svc.con, "vehicle:quota_hits", "0") or 0))
+                           quota_hits=int(db.get_meta(svc.con, "vehicle:quota_hits", "0") or 0),
+                           app_links=notify.app_links(svc.con))
 
     @r.get("/settings", response_model=SettingsOut, summary="Réglages du serveur qui concernent les relevés")
     async def get_settings():
@@ -921,6 +962,8 @@ def router(svc, auth: Callable) -> APIRouter:
         from . import drive
         if body.poll_driving is not None:
             drive.set_tight(svc, body.poll_driving)
+        if body.app_links is not None:
+            notify.set_app_links(svc.con, svc.cfg["api"], body.app_links)
         return _settings()
 
     @r.post("/vehicle/awake", response_model=ActionOut,

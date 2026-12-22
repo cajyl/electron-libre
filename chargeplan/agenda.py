@@ -27,6 +27,10 @@ class AgendaTrip:
     base_uid: str = ""          # identifiant de l'événement chez Google : stable quand tu déplaces les dates
     has_location: bool = True   # lieu renseigné dans l'événement (sinon deviné d'après le titre)
     invited: bool = False       # l'événement a des invités (ATTENDEE) : peut venir d'un inconnu
+    # ajouté depuis nos applis : son heure est celle du départ (un événement ordinaire donne l'heure du rendez-vous)
+    departs: bool = False
+    round_trip: bool = False
+    noted_id: int | None = None  # le trajet noté dans l'appli dont il est la copie
 
     @property
     def stay(self) -> bool:
@@ -42,6 +46,9 @@ class AgendaTrip:
 NOTE_WORDS = ("abonnement", "stationnement", "easypark", "parking", "rappel", "entretien", "révision", "pneus")
 _PREFIX = re.compile(r"^\s*(?:d[ée]part|aller|trajet|route|s[ée]jour|week-?end|we|vacances)\b\s*"
                      r"(?:(?:pour|vers|à|a|au|en|chez)\b|:)?\s*", re.I)
+# La note que nos applis écrivent dans l'événement (gcalLink de l'appli web, CalendarEditor de l'iPhone).
+_FROM_APP = re.compile(r"ajouté depuis Électron libre(?: \(n° ?(\d{1,9})\))?", re.I)
+NEAR_DAYS = 45   # au-delà, un événement qui se répète n'est montré qu'une fois : il remplirait la liste d'une année
 _CACHE: dict[str, tuple[float, str]] = {}
 
 
@@ -53,6 +60,14 @@ def _fetch(url: str, max_age_s: float = 300) -> str:
     text = httpx.get(url, timeout=30, follow_redirects=True).raise_for_status().text
     _CACHE[url] = (time.time(), text)
     return text
+
+
+def calendar_name(ical_url: str) -> str | None:
+    """Le nom du calendrier, tel que Google le publie : l'iPhone le retrouve ainsi tout seul parmi les siens.
+    Lu dans le flux déjà gardé : un agenda injoignable ne fait pas attendre une seconde fois."""
+    head = re.sub(r"\r?\n[ \t]", "", _CACHE.get(ical_url, (0, ""))[1][:5000])  # une ligne iCal longue continue sur la suivante
+    m = re.search(r"^X-WR-CALNAME[^:\r\n]*:([^\r\n]*)", head, re.M)
+    return (re.sub(r"\\(.)", r"\1", m[1]).strip()[:80] or None) if m else None
 
 
 def destination(summary: str, location: str) -> str:
@@ -94,11 +109,20 @@ def upcoming_trips(ical_url: str, horizon_h: float, ignore_keywords: list[str], 
         if end is not None and end.tzinfo is None:
             end = end.replace(tzinfo=ZoneInfo(tz))
         uid = f"{ev.get('UID')}@{start.isoformat()}"
+        note = str(ev.get("DESCRIPTION") or "")[:2000]
+        app = _FROM_APP.search(note)
         out.append(AgendaTrip(uid, str(ev.get("SUMMARY") or "Événement"), start, loc, end, all_day,
                               str(ev.get("UID") or uid), bool(str(ev.get("LOCATION") or "").strip()),
-                              ev.get("ATTENDEE") is not None))
+                              ev.get("ATTENDEE") is not None, departs=bool(app),
+                              round_trip=bool(app) and "aller-retour" in note.lower(),
+                              noted_id=int(app[1]) if app and app[1] else None))
     out.sort(key=lambda t: t.start)
-    return out
+    near, seen, kept = now + timedelta(days=NEAR_DAYS), set(), []
+    for t in out:
+        if t.start <= near or t.base_uid not in seen:
+            kept.append(t)
+        seen.add(t.base_uid)
+    return kept
 
 
 def upcoming_notes(ical_url: str, horizon_h: float, now: datetime | None = None, text: str | None = None,

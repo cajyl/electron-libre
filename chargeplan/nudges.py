@@ -8,6 +8,9 @@
    de venir la débrancher ? ». Boutons : *Oui, à 23:40* (quand l'objectif sera atteint), *Autre heure…*,
    *Non merci*.
 
+3. **La veille d'un trajet** (18 h) : chaque départ du lendemain, même si la batterie suffit, qu'il soit noté dans
+   l'appli ou dans le calendrier de la voiture.
+
 Chaque rappel reporté revérifie la situation avant de partir : si la voiture a été branchée entre-temps,
 ou débranchée, il ne part pas.
 """
@@ -163,6 +166,80 @@ def evening_tick(svc, now: datetime | None = None) -> str:
     return "envoyé"
 
 
+# --------------------------------------------------------------------------- la veille d'un trajet
+# 22/12/2026 : « est-ce que je vais pas rater la date ? » Jusque-là, un trajet ne faisait parler de lui que si la batterie
+# ne suffisait pas.
+
+
+def trip_alerts(svc) -> dict:
+    """Ce qui partira vraiment pour un trajet, réglages compris : l'appli l'écrit en clair là où on le note."""
+    from . import insights
+    on = insights.notif_prefs(svc.con)
+    ready = bool(svc.cfg["notify"].get("topic"))
+    at = svc.cfg["planning"].get("eve_time")
+    return {"ready": ready, "eve_at": at if ready and at and on["veille"] else None, "battery": ready and on["trajet"]}
+
+
+def _hour_text(d: datetime) -> str:
+    return f"{d.hour} h" + (f" {d.minute:02d}" if d.minute else "")
+
+
+def eve_message(svc, t: dict) -> tuple[str, str, int]:
+    """(titre, texte, priorité) : la date d'abord, puis ce qu'il en est de la batterie."""
+    from .service import km_text
+    dep, p = _local(svc, datetime.fromisoformat(t["depart"])), t.get("plan")
+    what = t["title"] + (" (retour)" if t.get("leg") == "retour" else "")
+    if p is None:  # sans la route, l'heure d'un événement ordinaire est celle de l'arrivée
+        title = f"Demain : {what}" if t.get("all_day") else f"Demain à {_hour_text(dep)} : {what}"
+        return title, "Je n'ai pas pu calculer la route : vérifie ta batterie avant de partir.", 3
+    title = f"Demain : {what}" if t.get("all_day") else f"Demain, départ à {_hour_text(dep)} : {what}"
+    lines, prio = [], 3
+    if p.verdict == "ok":
+        lines.append(f"Tu as assez de batterie : {p.soc_now:.0f} %, il t'en faut {p.soc_target:.0f} % "
+                     f"({km_text(p.distance_km, t.get('round_trip'))}).")
+    else:
+        lines += [p.headline, *p.advice]
+        prio = 3 if p.verdict in ("inconnu", "en_charge", "retour") else 4
+    if t.get("needs_place"):
+        lines.append("Lieu deviné d'après le titre : précise-le dans Trajets.")
+    return title, "\n".join(lines), prio
+
+
+def eve_tick(svc, now: datetime | None = None) -> list[str]:
+    """Un rappel par départ du lendemain, une seule fois. ntfy injoignable : réessayé jusqu'à `eve_until`."""
+    c, cfg = svc.cfg["planning"], svc.cfg["notify"]
+    now = _local(svc, now or datetime.now(svc.tz))
+    if not c.get("eve_time") or not (_hm(c["eve_time"]) <= now.time() < _hm(c["eve_until"])):
+        return []
+    if not cfg.get("topic") or not notify.allowed("veille"):
+        return []
+    from .service import trip_alert_key, trip_stage
+    since = datetime.combine(now.date(), _hm(c["eve_time"]), now.tzinfo)
+    url = notify.click_url(svc.cfg["api"], "/#/trajets")
+    sent = []
+    for t in svc.upcoming_trip_list(36, now=now):
+        dep = _local(svc, datetime.fromisoformat(t["depart"]))
+        if not t.get("reminded") or dep.date() != now.date() + timedelta(days=1):
+            continue
+        if t.get("noted_ts") and _local(svc, datetime.fromisoformat(t["noted_ts"])) >= since:
+            continue  # tu viens de le noter : pas la peine de te le rappeler dans la minute
+        # déplacé à un autre jour : rappelé de nouveau la veille. Le jour d'un événement est déjà dans son identifiant ;
+        # son heure de départ, elle, se recalcule avec la route et ne doit pas faire un second rappel
+        key = f"veille:{t['id']}" + (f":{t['depart']}" if t["source"] == "semaine" else "")
+        if svc.con.execute("SELECT 1 FROM alert_sent WHERE key=?", (key,)).fetchone():
+            continue
+        title, body, prio = eve_message(svc, t)
+        if not notify.send(cfg, title, body, prio, ["calendar"], url, kind="veille"):
+            continue
+        notify.once(svc.con, key)
+        sent.append(key)
+        p = t.get("plan")
+        if p:  # l'état de la batterie vient d'être dit : pas la même alerte dans la foulée
+            hours = (datetime.fromisoformat(p.depart) - now).total_seconds() / 3600
+            notify.once(svc.con, trip_alert_key(t, p, trip_stage(hours)))
+    return sent
+
+
 # --------------------------------------------------------------------------- question du branchement
 
 
@@ -283,8 +360,13 @@ def context(svc, key: str) -> dict:
     r = notify.get(svc.con, key)
     if r is None:
         raise ValueError("rappel inconnu")
-    out = {"key": key, "title": r["title"], "body": r["body"], "due": r["due_ts"],
-           "kind": "soir" if key.startswith(EVENING_PREFIX) else "session" if key.startswith("sess") else "autre"}
+    kind = ("soir" if key.startswith(EVENING_PREFIX) else "session" if key.startswith("sess")
+            else "stationnement" if key.startswith("parking:") else "autre")
+    out = {"key": key, "title": r["title"], "body": r["body"], "due": r["due_ts"], "kind": kind}
+    if kind == "stationnement":
+        pk = svc.parking()
+        out["parking"] = {k: pk.get(k) for k in ("end", "paused", "snooze_until", "next_reminder")} | {
+            "hour": pk["settings"]["hour"]}
     if out["kind"] == "session":
         sid = int(key[4:].split(":")[0])
         sess = svc.con.execute("SELECT * FROM charge_session WHERE id=?", (sid,)).fetchone()

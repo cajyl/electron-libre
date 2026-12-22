@@ -19,7 +19,7 @@ final class Store {
     var toast: String?
     var showSettings = false
     /// Change quand on change de serveur ou de clé : les onglets rechargent leurs données.
-    var epoch = 0 { didSet { trips = nil; months = [:]; stations = nil; notifs = nil; climate = nil; lastPrefetch = .distantPast } }
+    var epoch = 0 { didSet { linksAsked = false; trips = nil; months = [:]; stations = nil; notifs = nil; climate = nil; lastPrefetch = .distantPast } }
 
     // ---- les données des autres onglets, chargées dès l'ouverture (prefetch) : chaque onglet s'affiche aussitôt
     // avec ce qu'il a, puis se met à jour en silence
@@ -30,6 +30,9 @@ final class Store {
     var climate: ClimatePlan?
     /// Un onglet demandé par une ligne du tableau de bord ; une borne à ouvrir sur l'accueil.
     var goTo: AppTab?
+    /// Ce que le bouton d'une notification a demandé d'ouvrir en feuille, et le mois du bilan.
+    var link: AppLink?
+    var showMonth: String?
     private var lastPrefetch = Date.distantPast
 
     static var thisMonth: String {
@@ -38,6 +41,12 @@ final class Store {
     }
 
     func loadTrips() async throws { trips = try await API().trips() }
+    /// Un trajet ajouté, changé ou retiré : la liste, puis l'accueil et la clim prévue, qui en dépendent.
+    func tripsChanged() async {
+        try? await loadTrips()
+        await refresh()
+        try? await loadClimate()
+    }
     func loadMonth(_ m: String) async throws { months[m] = try await API().month(m) }
     func loadStations() async throws { stations = try await API().near() }
     func loadNotifs() async throws { notifs = try await API().notifications() }
@@ -54,6 +63,7 @@ final class Store {
             g.addTask { try? await self.loadStations() }
             g.addTask { try? await self.loadNotifs() }
             g.addTask { try? await self.loadClimate() }
+            g.addTask { await self.claimLinks() }
         }
     }
 
@@ -159,6 +169,35 @@ final class Store {
     var pendingPair: Pairing.Link?
     /// Face ID n'a pas encore déverrouillé l'appli : rien ne se relie en attendant.
     var locked = false
+
+    /// Un lien qui arrive de l'extérieur : le bouton d'une notification, ou un QR code d'appairage.
+    func open(_ url: URL) {
+        guard url.host?.lowercased() == "open" else { return askPair(url) }
+        guard configured, let l = AppLink.parse(url) else { return }
+        if Server.isDemo, case .reminder = l { return }
+        // une feuille déjà ouverte se ferme d'abord : iOS n'en présente pas deux depuis la même vue
+        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        let show = { [self] in
+            switch l {
+            case .tab(let t): goTo = t
+            case .month(let m): showMonth = m; goTo = .bilan
+            case .parking, .reminder: link = l
+            }
+        }
+        if root?.presentedViewController != nil {
+            link = nil
+            root?.dismiss(animated: false) { DispatchQueue.main.async(execute: show) }
+        } else { show() }
+    }
+
+    /// Les boutons des notifications ouvrent l'appli dès qu'elle sait le faire ; le réglage de Plus reste au choix.
+    @ObservationIgnored private var linksAsked = false
+    func claimLinks() async {
+        guard configured, !Server.isDemo, !linksAsked else { return }
+        guard let st = try? await API().settings() else { return }
+        linksAsked = true
+        if st.app_links == nil { _ = try? await API().settings(appLinks: true) }
+    }
 
     func askPair(_ url: URL) {
         guard let link = Pairing.parse(url) else {

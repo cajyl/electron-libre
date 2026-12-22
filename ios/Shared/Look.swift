@@ -195,16 +195,16 @@ enum Fmt {
         guard let d = date(s) else { return "?" }
         let f = DateFormatter()
         f.locale = Locale(identifier: "fr_FR")
-        f.dateFormat = "HH'h'mm"
+        f.dateFormat = "HH:mm"
         return f.string(from: d)
     }
 
-    /// « jeu. 3, 19h12 » : une date courte pour les listes.
+    /// « jeu. 3, 19:12 » : une date courte pour les listes.
     static func short(_ s: String?) -> String {
         guard let d = date(s) else { return "" }
         let f = DateFormatter()
         f.locale = Locale(identifier: "fr_FR")
-        f.dateFormat = "EEE d, HH'h'mm"
+        f.dateFormat = "EEE d, HH:mm"
         return f.string(from: d).capitalizedFirstLetter
     }
 
@@ -212,8 +212,11 @@ enum Fmt {
         guard let d = date(s) else { return "" }
         let f = DateFormatter()
         f.locale = Locale(identifier: "fr_FR")
-        f.dateFormat = Calendar.current.isDateInToday(d) ? "'aujourd''hui' HH'h'mm"
-            : Calendar.current.isDateInTomorrow(d) ? "'demain' HH'h'mm" : "EEEE d MMMM HH'h'mm"
+        f.dateFormat = Calendar.current.isDateInToday(d) ? "'aujourd''hui à' HH:mm"
+            : Calendar.current.isDateInTomorrow(d) ? "'demain à' HH:mm"
+            // l'année seulement quand elle aide : un départ de l'an prochain, dans plus de deux mois
+            : d.timeIntervalSinceNow > 60 * 86400 && !Calendar.current.isDate(d, equalTo: .now, toGranularity: .year)
+            ? "EEEE d MMMM yyyy 'à' HH:mm" : "EEEE d MMMM 'à' HH:mm"
         return f.string(from: d)
     }
 }

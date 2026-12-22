@@ -12,7 +12,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx
 
@@ -25,7 +25,8 @@ KINDS: dict[str, tuple[str, str, bool]] = {
                     "À 20 h, voiture pas branchée loin de la maison : sous 50 % ou pas assez pour rentrer.", True),
     "soir_maison": ("Rappel du soir, à la maison",
                     "Seulement si la batterie prévue l'exige : recharge conseillée ce soir, ou sous 25 %.", True),
-    "trajet": ("Avant un grand trajet", "La veille et le jour même si la batterie ne suffit pas.", True),
+    "veille": ("Rappel la veille d'un trajet", "À 18 h, la veille de chaque trajet, même si la batterie suffit.", True),
+    "trajet": ("Batterie trop basse pour un trajet", "De la veille au départ, si la batterie ne suffit pas.", True),
     "semaine": ("Mode semaine", "Le dimanche à 19 h, si la batterie est sous 50 % et rien de prévu : des déplacements "
                 "d'ici mercredi ?", True),
     "weekend": ("Mode week-end", "Le vendredi à 8 h, si la batterie est sous 50 % et rien de prévu : des déplacements "
@@ -123,10 +124,37 @@ def action_http(label: str, api: dict, path: str, clear: bool = True) -> dict | 
     return {"action": "http", "label": label, "url": base + signed_path(api, path), "method": "POST", "clear": clear}
 
 
+def app_links(con) -> bool | None:
+    """Les boutons « voir » ouvrent-ils l'appli de l'iPhone ? None : jamais choisi (donc le navigateur)."""
+    from .db import get_meta
+    v = get_meta(con, "notify:app_links")
+    return json.loads(v) if v else None
+
+
+def set_app_links(con, api: dict, on: bool) -> None:
+    from .db import set_meta
+    set_meta(con, "notify:app_links", json.dumps(bool(on)))
+    api["_app_links"] = bool(on)
+
+
+def app_link(path: str) -> str:
+    return "electronlibre://open?path=" + quote(path, safe="")
+
+
+def click_url(api: dict, path: str = "/") -> str | None:
+    """Ce que le toucher d'une notification ouvre : l'appli de l'iPhone si on le lui a demandé, sinon la page web."""
+    if api.get("_app_links"):
+        return app_link(path)
+    base = (api.get("public_url") or "").split("?")[0].rstrip("/")
+    return base + path if base else None
+
+
 def action_view(label: str, api: dict, path: str = "/") -> dict | None:
     base = (api.get("public_url") or "").split("?")[0].rstrip("/")
     if not base:
         return None
+    if api.get("_app_links"):   # l'appli de l'iPhone plutôt que le navigateur (réglage de Plus, 22/12/2026)
+        return {"action": "view", "label": label, "url": app_link(path)}
     # pas de jeton dans le lien : l'appli du téléphone l'a déjà (ouverte une fois avec ?token=..., gardé en local)
     return {"action": "view", "label": label, "url": base + path}
 
