@@ -324,6 +324,24 @@ def test_une_invitation_ne_masque_pas_un_trajet_note(svc, client, monkeypatch): 
     assert trips["Valmont"]["invited"] and trips["Valmont"]["arrive_by"] and not trips["Valmont"]["round_trip"]
 
 
+@pytest.mark.parametrize("title,invited,titles", [
+    ("Chalet", True, ["Chalet", "Chalet"]),     # invitation au même nom : les deux restent, le trajet noté est rappelé
+    ("a", True, ["Chalet", "a"]),
+    ("a", False, ["Chalet", "a"]),              # un titre d'une lettre n'est pas « le même trajet »
+    ("Week-end au chalet", False, ["Week-end au chalet"]),   # ton événement : compté une fois, et rappelé
+])
+def test_un_evenement_proche_ne_fait_jamais_perdre_le_rappel(svc, client, monkeypatch, title, invited, titles):  # noqa: F811
+    r = client.post("/api/v1/planned", json={"where": "Chalet", "lat": 46.054, "lon": 2.12, "day": _day(6), "time": "08:00"}).json()
+    near = datetime.fromisoformat(r["depart_ts"]) + timedelta(hours=1)
+    _calendar(svc, monkeypatch, f"UID:x1\nDTSTART;{_local(near)}\nDTEND;{_local(near + timedelta(hours=1))}\nSUMMARY:{title}\nLOCATION:Valmont"
+              + ("\nATTENDEE:mailto:toi@exemple.test" if invited else ""))
+    svc.cfg["agenda"]["dedicated"] = False
+    trips = svc.upcoming_trip_list(24 * 20)
+    assert sorted(t["title"] for t in trips) == titles
+    assert [t["reminded"] for t in trips].count(True) == 1
+    assert not any(t["reminded"] for t in trips if t.get("invited"))
+
+
 def test_nom_du_calendrier_relie(svc):  # noqa: F811
     """L'iPhone retrouve le calendrier du serveur par son nom : il vient du flux, déjà lu, sans nouvel appel."""
     from chargeplan import agenda, api_v1

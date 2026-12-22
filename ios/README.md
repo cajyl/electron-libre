@@ -37,7 +37,8 @@ Cinq onglets, comme l'appli web : un sujet par onglet, et un dernier onglet **Pl
 - **Plus** (à la manière des Réglages d'iOS) : serveur, ma voiture, mes lieux, mes tarifs, notifications par thème,
   stationnement, Face ID.
 - **Tout se fait dans l'appli** (22/12/2026), y compris répondre à un rappel : les notifications ouvrent l'appli
-  (`electronlibre://open?path=...`, réglage « Ouvrir les rappels dans l'appli » de Plus). Restent dehors : Plans et
+  (`electronlibre://open?path=...`, réglage « Ouvrir les rappels dans l'appli » de Plus ;
+  appli verrouillée par Face ID : le lien attend le déverrouillage). Restent dehors : Plans et
   Google Maps pour conduire, et relier un appareil, réservé au navigateur principal.
 - **Bandeau de charge** au-dessus des onglets pendant une charge (le bandeau natif d'iOS 26.1, comme le mini-lecteur
   de Musique).

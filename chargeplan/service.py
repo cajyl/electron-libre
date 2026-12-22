@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from . import (agenda, comfort, db, favorites, geo, insights, irve, monthly, notify, security, session, stats,
-               weekly)
+from . import (agenda, comfort, db, favorites, geo, insights, irve, monthly, notify, patterns, security, session,
+               stats, weekly)
 from .pricing import load_network_rules
 from .optimize import Need
 from .chargers import ChargeRequest, haversine_km, near, price_window
@@ -35,6 +35,12 @@ STATIC_RETRY_MIN = 10   # base des bornes vide (premier import raté) : nouvel e
 def km_text(km: float, round_trip: bool = False) -> str:
     """Les kilomètres à rouler : « 140 km », ou « 280 km aller-retour » (la distance d'un plan est celle d'un aller)."""
     return f"{km * 2:.0f} km aller-retour" if round_trip else f"{km:.0f} km"
+
+
+def same_name(a: str | None, b: str | None) -> bool:
+    """« Chalet » et « Week-end au chalet » : des mots entiers, jamais un titre vide ou d'une lettre."""
+    x, y = (" ".join(re.findall(r"\w+", patterns.norm(s or ""))) for s in (a, b))
+    return min(len(x), len(y)) >= 3 and (f" {x} " in f" {y} " or f" {y} " in f" {x} ")
 
 
 def trip_stage(hours: float) -> str:
@@ -853,17 +859,18 @@ class Service:
                 # l'adresse iCal est secrète : elle ne va jamais dans le journal (une erreur httpx la cite)
                 log.warning("agenda illisible : %s", re.sub(r"https?://\S+", "<adresse de l'agenda>", str(e)))
         end = (now + timedelta(hours=hours)).isoformat()
-        cal = [t for t in out if t["source"] == "agenda"]
+        # une invitation reçue ne compte pas : un inconnu peut en envoyer, elle masquait un trajet noté et son rappel
+        cal = [t for t in out if t["source"] == "agenda" and not t.get("invited")]
         for r in self.con.execute("SELECT * FROM planned_trip WHERE depart_ts >= ? AND depart_ts <= ? "
                                   "ORDER BY depart_ts", (now.isoformat(), end)):
             # le même trajet ajouté aussi au calendrier « Voiture » : le calendrier fait foi (tu as pu l'y déplacer)
             if r["id"] in linked:
                 continue
             dep = datetime.fromisoformat(r["depart_ts"])
-            t_low = (r["title"] or "").lower()
-            if any(abs((datetime.fromisoformat(c["depart"]) - dep).total_seconds()) < 3 * 3600
-                   and (c["title"].lower() in t_low or t_low in c["title"].lower()
-                        or (c.get("where") or "").lower() in t_low) for c in cal):
+            twin = next((c for c in cal if abs((datetime.fromisoformat(c["depart"]) - dep).total_seconds()) < 3 * 3600
+                         and (same_name(c["title"], r["title"]) or same_name(c.get("where"), r["title"]))), None)
+            if twin:  # l'événement le remplace à l'écran, et garde son rappel de la veille
+                twin["reminded"], twin["noted_ts"] = True, twin.get("noted_ts") or r["created_ts"]
                 continue
             out.append({"source": "semaine", "id": f"pt{r['id']}", "pid": r["id"], "title": r["title"],
                         "where": f"{r['lat']},{r['lon']}", "place": r["place"], "address": r["address"],

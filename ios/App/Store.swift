@@ -167,16 +167,23 @@ final class Store {
     /// Un QR code lu (appareil photo ou appli) : on demande d'abord confirmation en nommant le serveur, pour qu'un
     /// code piégé ne fasse pas basculer l'appli vers le serveur de quelqu'un d'autre (revue de sécurité du 8/12/2026).
     var pendingPair: Pairing.Link?
-    /// Face ID n'a pas encore déverrouillé l'appli : rien ne se relie en attendant.
-    var locked = false
+    /// Face ID n'a pas encore déverrouillé l'appli : rien ne se relie ni ne s'ouvre en attendant.
+    var locked = UserDefaults.standard.bool(forKey: "faceid") {
+        didSet { if oldValue, !locked, let url = waitingLink { waitingLink = nil; open(url) } }
+    }
+    /// Le lien touché pendant que l'appli est verrouillée : il s'ouvre après Face ID, pas derrière le verrou.
+    @ObservationIgnored private var waitingLink: URL?
 
     /// Un lien qui arrive de l'extérieur : le bouton d'une notification, ou un QR code d'appairage.
     func open(_ url: URL) {
         guard url.host?.lowercased() == "open" else { return askPair(url) }
+        if locked { waitingLink = url; return }
         guard configured, let l = AppLink.parse(url) else { return }
         if Server.isDemo, case .reminder = l { return }
         // une feuille déjà ouverte se ferme d'abord : iOS n'en présente pas deux depuis la même vue
-        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        // (la fenêtre de l'appli, pas celle du verrou qui s'efface encore)
+        let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .first { $0.windowLevel == .normal && !$0.isHidden }?.rootViewController
         let show = { [self] in
             switch l {
             case .tab(let t): goTo = t
