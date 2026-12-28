@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import chain, comfort, drive, favorites, insights, limits, money, weekly
+from . import chain, comfort, drive, favorites, insights, limits, money, session, weekly
 from .energy import heure
 from .forms import DAY, HHMM, MONTH, Entry, Line, TariffIn, tariff_rule
 from .geo import coarse, haversine_km
@@ -336,9 +336,15 @@ def _car(svc) -> AiCar:
     c, h, w = g.car, g.charge, g.weather
     with coarsely():   # ce qui dépend des trajets : une IA en note vers des points choisis, puis lit ce qui change
         brief, advice = insights.brief(svc), limits.advice(svc) if g.limit_advice else {}
-    charge = AiCharge(station=h.station, fast=h.dc, started=_here(svc, h.started), status=h.status, speed=h.speed_label, target_pct=h.target_pct,
-                      target_at=_here(svc, h.eta_target), full_at=_here(svc, h.eta_full), unplug_by=_here(svc, h.unplug_by), unplug_reason=h.unplug_reason,
-                      reminder_at=_here(svc, h.remind_at)) if h else None
+        goal = (session.current(svc) or {}).get("advice") or {} if h else {}
+    charge = None
+    if h:
+        on = h.status in (None, "charging")   # sans courant, aucune heure d'arrivée à annoncer
+        at = _here(svc, goal.get("eta_target")) if on else None
+        charge = AiCharge(station=h.station, fast=h.dc, started=_here(svc, h.started), status=h.status, speed=h.speed_label,
+                          target_pct=goal.get("target_soc"), target_at=at, full_at=_here(svc, goal.get("eta_full")) if on else None,
+                          unplug_by=_here(svc, goal.get("unplug_by")), unplug_reason=goal.get("unplug_reason"),
+                          reminder_at=at if h.remind == "target" else _here(svc, h.remind_at))   # réglé « à l'objectif », il le suit
     sky = ", ".join(x for x in (f"{w.temp:.0f} °C".replace("-", "\u2212") if w.temp is not None else None, w.label, w.trend)
                     if x) if w else None
     return AiCar(id=svc.car_id, name=svc.garage.name(svc), battery_pct=c.soc, range_km=c.range_km, plugged=c.plugged,

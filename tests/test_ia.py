@@ -414,6 +414,45 @@ def test_les_trajets_notes_ne_trahissent_pas_la_position(s, ia, monkeypatch):
     assert max(low) - min(low) < timedelta(minutes=2), low   # l'heure où la batterie sera basse en disait autant
 
 
+def test_une_charge_ne_trahit_pas_la_position(s, ia, monkeypatch):
+    """L'objectif d'une charge saute de 5 points quand un trajet en demande un peu plus : en notant des trajets de plus en plus
+    lointains pendant une charge, une IA lirait la vraie distance au moment du saut (second contrôle du 28/12/2026)."""
+    from chargeplan import nudges
+    s.route_fn = lambda o, d: Route(haversine_km(*o, *d) * 1.3, haversine_km(*o, *d), [o, d], 0.6)
+    monkeypatch.setattr(assistant, "WRITES_PER_MINUTE", 999)
+    monkeypatch.setattr(assistant, "PER_MINUTE", 999)
+    base, now = coarse(*HOME), datetime.now(timezone.utc)
+    got, vrai, heures = [], [], []
+    for shift in (0.0003, -0.0047, 0.0047):
+        s.con.execute("DELETE FROM charge_session")
+        _ailleurs(s, (base[0] + shift, base[1]))
+        s.con.execute("UPDATE vehicle_state SET plug=1, charge_state=1.0, power_kw=7.0")
+        s.con.execute("INSERT INTO charge_session(start_ts, start_soc, last_soc, advice, dc, charge_start_ts) VALUES(?,?,?,?,0,?)",
+                      ((now - timedelta(hours=1)).isoformat(timespec="seconds"), 50, 62, "{}", (now - timedelta(hours=1)).isoformat(timespec="seconds")))
+        seen, exact = [], []
+        for i in range(14):
+            s.con.execute("DELETE FROM planned_trip")
+            where = f"{base[0] + 0.86 + i * 0.012:.4f},{base[1]:.4f}"
+            assert _trip(ia, where=where, round_trip=True, time="10:00").status_code == 200
+            exact.append(session.readvise(s)["target_soc"])   # ce que fait chaque relevé
+            nudges.remind_unplug(s, s.con.execute("SELECT id FROM charge_session").fetchone()[0], at="target")
+            c = ia.get("/api/v1/assistant/cars").json()["cars"][0]
+            at = [datetime.fromisoformat(c["charge"][k]).replace(second=0) for k in ("target_at", "reminder_at")]
+            assert abs(at[0] - at[1]) <= timedelta(minutes=2), c
+            seen.append((c["charge"]["target_pct"], re.sub(r"\d+ h( \d+)?", "", c["summary"]), c["limit_advised_pct"]))
+            r = ia.get("/api/v1/assistant/trips").json()
+            loin = ia.get("/api/v1/assistant/trips/what-if", params={"where": where, "day": (now + timedelta(days=2)).date().isoformat(), "time": "10:00"}).json()
+            assert loin["trip"]["headline"], loin
+            seen.append([re.sub(r"\d+ h( \d+)?", "", str({k: v for k, v in x.items() if k not in ("now", "low_at", "charge_advised_at")})) for x in (r, loin)])
+            seen.append([(r[k] or "")[:13] for k in ("low_at", "charge_advised_at")])
+            heures.append(at[0])
+        got.append(seen)
+        vrai.append(exact)
+    assert len(set(vrai[0])) > 1 and vrai[1] != vrai[2], vrai   # sinon l'essai ne prouve rien
+    assert got[0] == got[1] == got[2]
+    assert all(max(x) - min(x) < timedelta(minutes=3) for x in zip(heures[:14], heures[14:28], heures[28:]))
+
+
 def test_les_applis_gardent_les_vrais_chiffres(s, ia):
     """Ce qui est calculé pour une IA ne ressort jamais dans les applis, ni l'inverse, quel que soit le premier à demander."""
     s.route_fn = lambda o, d: Route(haversine_km(*o, *d) * 1.3, haversine_km(*o, *d), [o, d], 0.6)
@@ -472,12 +511,12 @@ def test_l_objectif_d_une_charge_ne_dit_pas_la_vraie_distance(s, ia, monkeypatch
     now = datetime.now(timezone.utc)
     s.con.execute("INSERT INTO charge_session(start_ts, start_soc, last_soc, advice, dc) VALUES(?,?,?,?,0)",
                   ((now - timedelta(hours=1)).isoformat(timespec="seconds"), 50, 62, json.dumps(
-                      {"target_soc": 95, "target_reason": "Au 7 impasse des Essais (342 km aller-retour) : il te faut 93 %"})))
+                      {"target_soc": 95, "target_reason": "Au 7 impasse des Essais (342 km aller-retour) : il te faut 93 %"})))   # le vrai compte
     ts = now.isoformat(timespec="seconds")
     store_state(s.con, VehicleState(ts=ts, data_ts=ts, soc=62, plug=1, charge_state=1.0, lat=HOME[0], lon=HOME[1]))
     s.con.commit()
     c = ia.get("/api/v1/assistant/cars").json()["cars"][0]
-    assert c["limit_advised_pct"] == 95 and c["limit_advised_why"].startswith("Au 7 impasse des Essais (340 km aller-retour) : il te faut"), c
+    assert c["limit_advised_pct"] == c["charge"]["target_pct"] and c["limit_advised_why"].startswith("Au 7 impasse des Essais (340 km aller-retour) : il te faut"), c
     app = TestClient(ia.app, headers=bearer(MASTER)).get("/api/v1/glance").json()
     assert app["limit_advice"]["why"] == "Au 7 impasse des Essais (342 km aller-retour) : il te faut 93 %"
 

@@ -216,9 +216,10 @@ def forecast(svc, now: datetime | None = None, days: int = 7, trips: list[dict] 
     r = rate["pct_day"] if rate else 0.0
     soc, t = float(st.soc), now
     note = None
-    sess = svc.con.execute("SELECT advice FROM charge_session WHERE end_ts IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+    from . import session
+    sess = session.open_session(svc.con)
     if sess and st.plugged:
-        adv = json.loads(sess["advice"] or "{}")
+        adv = session.advice_of(svc, sess)
         if adv.get("target_soc") and adv.get("eta_target"):
             eta = datetime.fromisoformat(adv["eta_target"])
             if eta > now:  # on part du % visé, à l'heure où il sera atteint
@@ -523,7 +524,7 @@ def milestones(svc, now: datetime | None = None, steps=(80, 85, 90, 95, 100)) ->
     v = session.speed(svc, sess, st, now)
     if v["status"] in ("waiting", "planned", "error", "silent"):
         return None   # aucun courant : aucune heure à annoncer
-    adv = json.loads(sess["advice"] or "{}")
+    adv = session.advice_of(svc, sess)
     dc = bool(sess["dc"])
     kw = v["kw"] or v["max_kw"] or adv.get("charger_kw") or 7.4
     car_now = session.tuned(svc, v, dc)

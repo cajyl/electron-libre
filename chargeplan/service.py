@@ -103,6 +103,24 @@ def is_coarse() -> bool:
     return _COARSE.get()
 
 
+_NO_CHARGE: ContextVar[bool] = ContextVar("sans_la_charge_en_cours", default=False)
+
+
+@contextlib.contextmanager
+def leaving_charge_out():
+    """Le temps de refaire le conseil d'une charge pour une IA (`session.advice_of`) : ce que demandent les trajets ne dépend
+    pas de la charge en cours, elle n'y entre pas."""
+    token = _NO_CHARGE.set(True)
+    try:
+        yield
+    finally:
+        _NO_CHARGE.reset(token)
+
+
+def no_charge() -> bool:
+    return _NO_CHARGE.get()
+
+
 AI_OPEN, AI_CLOSE = "\ue000", "\ue001"   # deux caractères sans dessin, jamais envoyés
 
 
@@ -1016,14 +1034,14 @@ class Service:
 
     # ---- trajets à venir (agenda + déclarés) -------------------------------
     def invalidate_trips(self) -> None:
-        self._trip_cache = {}
+        self._trip_cache, self._ai_advice = {}, None
 
     def upcoming_trip_list(self, hours: float = 72, now: datetime | None = None, with_plan: bool = True) -> list[dict]:
         if now is None:  # appels « maintenant » : gardés 90 s (les tests passent une heure fixe, sans cache)
             cache = getattr(self, "_trip_cache", None)
             if cache is None:
                 cache = self._trip_cache = {}
-            key = (hours, with_plan, is_coarse())
+            key = (hours, with_plan, is_coarse(), no_charge())
             hit = cache.get(key)
             if hit and _time.monotonic() - hit[0] < 90:
                 return [dict(t) for t in hit[1]]
@@ -1137,7 +1155,7 @@ class Service:
         st = latest_state(self.con)
         if not sess or not st or not st.plugged or st.soc is None:
             return None
-        adv = json.loads(sess["advice"] or "{}")
+        adv = session.advice_of(self, sess)
         target, eta = adv.get("target_soc"), adv.get("eta_target")
         if not target or not eta:
             return None
@@ -1160,7 +1178,7 @@ class Service:
         sess, st = session.open_session(self.con), latest_state(self.con)
         if not sess or not st or not st.plugged or st.soc is None:
             return None
-        adv = json.loads(sess["advice"] or "{}")
+        adv = session.advice_of(self, sess)
         if not adv.get("target_soc") or not adv.get("eta_target"):
             return None
         return min(datetime.fromisoformat(adv[k]) for k in ("eta_target", "unplug_by") if adv.get(k))

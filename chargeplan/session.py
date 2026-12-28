@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time as _time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -218,15 +219,41 @@ def readvise(svc, now: datetime | None = None) -> dict | None:
     st = latest_state(svc.con)
     if not sess or not st:
         return None
-    now = now or datetime.now(svc.tz)
-    name = sess["station_name"]
-    kw = speed(svc, sess, st, now)["kw"]  # la puissance constatée passe avant la fiche de la borne
-    adv = compute_advice(svc, {"id_station": sess["id_station"], "name": name,
-                               **(_station_row(svc, sess["id_station"]) or {})}, st, now, power_kw=kw,
-                         dc=bool(sess["dc"]))
+    adv = _advice_now(svc, sess, st, now or datetime.now(svc.tz))
     d = _save(svc, sess, adv)
-    _schedule_reminders(svc, sess["id"], adv, name)
+    _schedule_reminders(svc, sess["id"], adv, sess["station_name"])
     return d
+
+
+def _advice_now(svc, sess: dict, st: VehicleState, now: datetime) -> ChargeAdvice:
+    kw = speed(svc, sess, st, now)["kw"]  # la puissance constatée passe avant la fiche de la borne
+    return compute_advice(svc, {"id_station": sess["id_station"], "name": sess["station_name"],
+                                **(_station_row(svc, sess["id_station"]) or {})}, st, now, power_kw=kw, dc=bool(sess["dc"]))
+
+
+def advice_of(svc, sess: dict, now: datetime | None = None) -> dict:
+    """Le conseil de la charge en cours : à lire ici, jamais dans la base. Gardé avec la charge, il vient des vraies distances ;
+    pour une IA, il se refait avec des lieux arrondis, objectif, heures et raison compris (28/12/2026)."""
+    from .service import is_coarse, leaving_charge_out, no_charge
+    from .vehicle import latest_state
+    if not is_coarse():
+        return json.loads(sess["advice"] or "{}")
+    st = latest_state(svc.con)
+    if st is None or no_charge():   # le conseil dépend des trajets, et leur batterie du conseil : la boucle s'arrête ici
+        return {}
+    who = (sess["id"], sess["dc"], sess["id_station"], st.ts, st.soc, db.get_meta(svc.con, "vehicle:limit"))
+    kept = getattr(svc, "_ai_advice", None)
+    if now is None and kept and kept[0] == who and _time.monotonic() - kept[1] < 90:
+        return dict(kept[2])
+    try:
+        with leaving_charge_out():
+            adv = _advice_now(svc, sess, st, now or datetime.now(svc.tz)).to_dict()
+    except Exception:  # noqa: BLE001  (impossible à refaire : rien, plutôt que l'exact)
+        log.warning("conseil de charge pour une IA", exc_info=True)
+        adv = {}
+    if now is None:
+        svc._ai_advice = (who, _time.monotonic(), adv)
+    return dict(adv)
 
 
 def _schedule_reminders(svc, sid: int, adv: ChargeAdvice, name: str) -> None:
@@ -933,7 +960,7 @@ def current(svc, now: datetime | None = None) -> dict | None:
     sess = open_session(svc.con)
     if not sess:
         return None
-    sess["advice"] = _beyond(svc, json.loads(sess["advice"] or "{}"), now)
+    sess["advice"] = _beyond(svc, advice_of(svc, sess, now), now)
     sess["reminders"] = notify.pending(svc.con, f"sess{sess['id']}:")
     return sess
 
