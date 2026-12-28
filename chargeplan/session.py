@@ -311,8 +311,10 @@ def aims_at(svc, sess: dict, soc: float | None) -> float:
     """Ce que la charge vise, à ce moment : l'objectif, puis, une fois passé, la limite réglée dans la voiture si elle est plus
     haute. Une seule règle pour l'écran, la coupure, le silence et la fin (revue du 23/12/2026 : passé 80 %, une borne qui
     coupait à 84 % n'était plus signalée, alors que l'appli annonçait 100 %)."""
+    from .service import is_coarse
     lim = db.get_meta(svc.con, "vehicle:limit")
-    lim, goal = min(100.0, float(lim or 100)), float(sess.get("target_soc") or 100)
+    goal = advice_of(svc, sess).get("target_soc") if is_coarse() and sess.get("id") else sess.get("target_soc")
+    lim, goal = min(100.0, float(lim or 100)), float(goal or 100)
     if soc is not None and soc >= goal - 0.5 and db.get_meta(svc.con, "vehicle:limit"):
         return max(goal, lim)
     return min(goal, lim)

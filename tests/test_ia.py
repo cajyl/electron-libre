@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from chargeplan import agenda, assistant, comfort, devices, insights, session, weekly
 from chargeplan.api import create_app
 from chargeplan.geo import Route, coarse, haversine_km
-from chargeplan.vehicle import VehicleState, store_state
+from chargeplan.vehicle import CHARGE_ENDED, VehicleState, store_state
 
 from .test_v2 import svc  # noqa: F401  (fixture réutilisée)
 
@@ -445,6 +445,10 @@ def test_une_charge_ne_trahit_pas_la_position(s, ia, monkeypatch):
             assert loin["trip"]["headline"], loin
             seen.append([re.sub(r"\d+ h( \d+)?", "", str({k: v for k, v in x.items() if k not in ("now", "low_at", "charge_advised_at")})) for x in (r, loin)])
             seen.append([(r[k] or "")[:13] for k in ("low_at", "charge_advised_at")])
+            s.con.execute("UPDATE vehicle_state SET soc=91, charge_state=?", (CHARGE_ENDED,))   # finie à 91 % : à l'objectif, ou coupée avant ?
+            c = ia.get("/api/v1/assistant/cars").json()["cars"][0]
+            seen.append((c["charge"]["status"], c["charge"]["speed"], c["charge"]["target_pct"], c["summary"]))
+            s.con.execute("UPDATE vehicle_state SET soc=62, charge_state=1.0")
             heures.append(at[0])
         got.append(seen)
         vrai.append(exact)

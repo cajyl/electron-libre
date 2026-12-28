@@ -129,8 +129,9 @@ seconde demande dans les 30 s, 429 (« Relevé demandé il y a moins de 30 s »)
 que `chargeplan mcp --relier "<lien>"` échange contre une clé au rôle `assistant`. `POST /api/v1/pairing/claim` accepte
 `role: "assistant"` : un code d'iPhone est alors refusé sans être consommé. Cette clé reçoit 403 partout ailleurs que dans
 sa vue, 60 appels par minute, dont 10 pour écrire. Vingt trajets notés par une IA à venir au plus (429
-ensuite). Lieux et distances au kilomètre : un trajet supposé se calcule depuis un point arrondi, il peut donc différer d'un
-ou deux points de batterie de celui de l'appli. Heures à l'heure du serveur, montants toujours TTC (`_ttc`).
+ensuite). Lieux et distances au kilomètre : tout ce qui dépend des trajets (verdicts, objectif et heures d'une charge, limite
+conseillée) se calcule depuis des points arrondis, et peut donc différer d'un ou deux points de batterie de ce que montre
+l'appli (jusqu'à 5 pour un objectif, qui va de 5 en 5). Heures à l'heure du serveur, montants toujours TTC (`_ttc`).
 
 | Route | Pour quoi |
 |---|---|

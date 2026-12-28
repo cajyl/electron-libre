@@ -337,11 +337,12 @@ def _car(svc) -> AiCar:
     with coarsely():   # ce qui dépend des trajets : une IA en note vers des points choisis, puis lit ce qui change
         brief, advice = insights.brief(svc), limits.advice(svc) if g.limit_advice else {}
         goal = (session.current(svc) or {}).get("advice") or {} if h else {}
+        v = session.speed(svc) if h else {}   # « finie » ou « coupée avant » se juge sur l'objectif : arrondi lui aussi
     charge = None
     if h:
-        on = h.status in (None, "charging")   # sans courant, aucune heure d'arrivée à annoncer
+        on = v["status"] in (None, "charging")   # sans courant, aucune heure d'arrivée à annoncer
         at = _here(svc, goal.get("eta_target")) if on else None
-        charge = AiCharge(station=h.station, fast=h.dc, started=_here(svc, h.started), status=h.status, speed=h.speed_label,
+        charge = AiCharge(station=h.station, fast=h.dc, started=_here(svc, h.started), status=v["status"], speed=v["label"],
                           target_pct=goal.get("target_soc"), target_at=at, full_at=_here(svc, goal.get("eta_full")) if on else None,
                           unplug_by=_here(svc, goal.get("unplug_by")), unplug_reason=goal.get("unplug_reason"),
                           reminder_at=at if h.remind == "target" else _here(svc, h.remind_at))   # réglé « à l'objectif », il le suit
