@@ -10,6 +10,7 @@ from . import db, insights, session
 from .optimize import LIMIT_WHY, Need, _ceil5
 from .vehicle import latest_state
 
+ASKED = "il te faut"
 MIN, MAX, STEP = 55, 100, 5   # ce que la voiture accepte (renault-api, `set_limit`)
 
 
@@ -28,17 +29,25 @@ def too_low(svc) -> Need | None:
     return need if need and min(100.0, need.soc) > lim + 0.5 else None
 
 
+def _asked(need: Need | None) -> str:
+    return f"{need.why or 'prochain trajet'} : {ASKED} {min(100.0, need.soc):.0f} %" if need else ""
+
+
 def advice(svc, now: datetime | None = None) -> dict:
     """{"pct", "why"} : l'objectif de la charge en cours s'il y en a une, sinon 80 %, ou ce que demande le prochain trajet."""
+    from .service import is_coarse
     sess, st = session.current(svc, now), latest_state(svc.con)
     if sess and st and st.plugged and st.charging and st.soc is not None:
         a = sess["advice"]
         if not a.get("beyond") and a.get("target_reason") != LIMIT_WHY and (a.get("target_soc") or 0) > st.soc:
-            return {"pct": max(MIN, _ceil5(a["target_soc"])), "why": a.get("target_reason") or ""}
+            why = a.get("target_reason") or ""
+            if is_coarse() and ASKED in why:   # gardée avec la charge, elle cite un trajet et ses kilomètres exacts
+                why = _asked(svc.upcoming_need())
+            return {"pct": max(MIN, _ceil5(a["target_soc"])), "why": why}
     daily = int(svc.cfg["charging"]["daily_target_pct"])
     need = svc.upcoming_need()
     if need and need.soc > daily:
-        return {"pct": _ceil5(need.soc), "why": f"{need.why or 'prochain trajet'} : il te faut {min(100.0, need.soc):.0f} %"}
+        return {"pct": _ceil5(need.soc), "why": _asked(need)}
     return {"pct": max(MIN, daily), "why": f"{daily} % au quotidien, ça ménage la batterie"}
 
 

@@ -286,7 +286,8 @@ def live(svc, now: datetime | None = None, ds: dict | None = None) -> dict | Non
     st = latest_state(svc.con)
     if st is None or st.soc is None:
         return None
-    key = f"{st.ts}|{st.soc}|{st.lat}|{st.lon}"
+    from .service import is_coarse
+    key = f"{st.ts}|{st.soc}|{st.lat}|{st.lon}|{is_coarse()}"
     cached = getattr(svc, "_drive_live", None)
     if cached and cached[0] == key:
         return cached[1]

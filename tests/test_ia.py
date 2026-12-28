@@ -374,6 +374,128 @@ def test_un_trajet_suppose_ne_trahit_pas_la_position(s, ia, monkeypatch):
     assert got[0] == got[1] == got[2]
 
 
+def _ailleurs(s, here):
+    """La voiture et la maison en ce point, sans rien garder d'avant."""
+    s.cfg["home"].update(lat=here[0], lon=here[1], address=CHEZ_NOUS)
+    s.invalidate_trips()
+    s._drive_live = None
+    s.con.execute("DELETE FROM vehicle_state")
+    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    store_state(s.con, VehicleState(ts=ts, data_ts=ts, soc=62, plug=0, charge_state=0.4, lat=here[0] + 0.0004, lon=here[1]))
+
+
+CHEZ_NOUS, A_COTE = "7 impasse des Essais, 00000 Bourg-Exemple", "9 impasse des Essais, 00000 Bourg-Exemple"
+
+
+def test_les_trajets_notes_ne_trahissent_pas_la_position(s, ia, monkeypatch):
+    """Une IA note des trajets vers des points choisis, puis relit leur distance : comme pour un trajet supposé, rien ne doit
+    changer quand la maison se déplace dans son carreau (contrôle de sécurité du 28/12/2026)."""
+    s.route_fn = lambda o, d: Route(haversine_km(*o, *d) * 1.3, haversine_km(*o, *d), [o, d], 0.6)
+    monkeypatch.setattr(assistant, "WRITES_PER_MINUTE", 999)
+    monkeypatch.setattr(assistant, "PER_MINUTE", 999)
+    base = coarse(*HOME)
+    points = [f"{base[0] + a:.4f},{base[1] + b:.4f}" for a, b in ((0.31, 0.02), (0.05, 0.4), (-0.2, 0.11), (-0.02, -0.33), (0.0031, 0.004))]
+    got, low = [], []
+    for shift in (0.0003, -0.0012, 0.0038):
+        s.con.execute("DELETE FROM planned_trip")
+        _ailleurs(s, (base[0] + shift, base[1] + shift))
+        seen = []
+        for i, where in enumerate(points):
+            r = ia.post("/api/v1/assistant/trips", json={"where": where, "day": _day(1 + i).date().isoformat(), "time": "10:00", "round_trip": True})
+            assert r.status_code == 200, r.text
+            seen.append(r.json())
+        d = ia.get("/api/v1/assistant/trips").json()
+        assert len(d["trips"]) == len(points)
+        low.append(datetime.fromisoformat(d["low_at"]))
+        seen.append({k: v for k, v in d.items() if k not in ("now", "low_at")})
+        seen.append({k: v for k, v in ia.get("/api/v1/assistant/cars").json()["cars"][0].items() if k in ("summary", "limit_advised_pct", "limit_advised_why")})
+        got.append(seen)
+    assert got[0] == got[1] == got[2]
+    assert max(low) - min(low) < timedelta(minutes=2), low   # l'heure où la batterie sera basse en disait autant
+
+
+def test_les_applis_gardent_les_vrais_chiffres(s, ia):
+    """Ce qui est calculé pour une IA ne ressort jamais dans les applis, ni l'inverse, quel que soit le premier à demander."""
+    s.route_fn = lambda o, d: Route(haversine_km(*o, *d) * 1.3, haversine_km(*o, *d), [o, d], 0.6)
+    _ailleurs(s, (coarse(*HOME)[0] + 0.0038, coarse(*HOME)[1] + 0.0038))
+    _trip(ia, where="Granges", title="Dîner 7 impasse des Essais")
+    key = dict(ia.headers)["authorization"]
+    app = lambda: TestClient(ia.app, headers=bearer(MASTER)).get("/api/v1/trips").json()["trips"][0]  # noqa: E731
+    s.invalidate_trips()
+    first = app()
+    for path in ("trips", "cars"):
+        assert ia.get(f"/api/v1/assistant/{path}", headers={"Authorization": key}).status_code == 200
+    assert app() == first
+    s.invalidate_trips()
+    ia.get("/api/v1/assistant/trips", headers={"Authorization": key})
+    ia.get("/api/v1/assistant/cars", headers={"Authorization": key})
+    assert app() == first and first["title"] == "Dîner 7 impasse des Essais"
+    glance = TestClient(ia.app, headers=bearer(MASTER)).get("/api/v1/glance").text
+    assert not re.search("[\ue000-\uf8ff]", glance) and "\\ue0" not in glance
+
+
+@pytest.mark.parametrize("soc", [62, 14])
+def test_une_ia_ne_devine_pas_l_adresse_de_la_maison(s, ia, monkeypatch, soc):
+    """Elle essaierait les numéros de la rue jusqu'à voir « maison » s'afficher (contrôle de sécurité du 28/12/2026) : à la
+    bonne adresse comme à celle d'à côté, la réponse est la même, à l'adresse demandée près."""
+    monkeypatch.setattr(assistant, "WRITES_PER_MINUTE", 999)
+    spot, known = (46.6100, 1.7000), s.geocode_fn
+    s.geocode_fn = lambda q: (*spot, q) if "impasse" in q else known(q)
+    got = []
+    for asked in (CHEZ_NOUS, A_COTE):
+        s.con.execute("DELETE FROM planned_trip")
+        _ailleurs(s, VALMONT)
+        s.con.execute("UPDATE vehicle_state SET soc=?", (soc,))
+        s.cfg["home"].update(lat=None, lon=None, address=CHEZ_NOUS)   # la maison, trouvée par son adresse
+        s._home = None
+        street = asked.split(",")[0]
+        weekly.add_trip(s, "Granges", _day(3).date().isoformat(), at="09:00", title="Colis au 7 impasse des Essais")
+        q = {"where": asked, "day": _day(2).date().isoformat(), "time": "09:00"}
+        r = [ia.get("/api/v1/assistant/trips/what-if", params=q), ia.get("/api/v1/assistant/trips/what-if", params=q | {"where": street}),
+             ia.post("/api/v1/assistant/trips", json=q), ia.post("/api/v1/assistant/trips", json=q | {"time": "11:00", "title": f"Au {street}"}),
+             ia.get("/api/v1/assistant/trips/what-if", params={"where": "Granges", "day": q["day"], "time": "09:10"}),
+             ia.get("/api/v1/assistant/trips"), ia.get("/api/v1/assistant/cars"), ia.get("/api/v1/assistant/stations", params={"near": asked, "radius_km": 50})]
+        assert [x.status_code for x in r] == [200] * len(r), [x.text[:200] for x in r]
+        txt = "\n".join(re.sub(r'"(now|low_at|state_age_min|reading_age_min)":("[^"]*"|[\d.]+)', "", x.text) for x in r)
+        assert street in txt and "Colis au maison" in txt   # ce qu'elle a écrit lui revient ; ce que tu as écrit reste caché
+        assert not re.search("[\ue000-\uf8ff]", txt)
+        got.append(txt.replace(street, "ICI"))
+    assert got[0] == got[1]
+
+
+def test_l_objectif_d_une_charge_ne_dit_pas_la_vraie_distance(s, ia, monkeypatch):
+    """La raison gardée avec la charge cite le trajet et ses kilomètres exacts : pour une IA, elle se recalcule arrondie."""
+    s.cfg["home"].update(lat=HOME[0], lon=HOME[1], address=CHEZ_NOUS)
+    monkeypatch.setattr(type(s.provider()), "supports_limit", True, raising=False)
+    s.route_fn = lambda o, d: Route(170.0, 120.0, [o, d], 0.6)
+    assert _trip(ia, where="Granges", title="Au 7 impasse des Essais", round_trip=True).status_code == 200
+    now = datetime.now(timezone.utc)
+    s.con.execute("INSERT INTO charge_session(start_ts, start_soc, last_soc, advice, dc) VALUES(?,?,?,?,0)",
+                  ((now - timedelta(hours=1)).isoformat(timespec="seconds"), 50, 62, json.dumps(
+                      {"target_soc": 95, "target_reason": "Au 7 impasse des Essais (342 km aller-retour) : il te faut 93 %"})))
+    ts = now.isoformat(timespec="seconds")
+    store_state(s.con, VehicleState(ts=ts, data_ts=ts, soc=62, plug=1, charge_state=1.0, lat=HOME[0], lon=HOME[1]))
+    s.con.commit()
+    c = ia.get("/api/v1/assistant/cars").json()["cars"][0]
+    assert c["limit_advised_pct"] == 95 and c["limit_advised_why"].startswith("Au 7 impasse des Essais (340 km aller-retour) : il te faut"), c
+    app = TestClient(ia.app, headers=bearer(MASTER)).get("/api/v1/glance").json()
+    assert app["limit_advice"]["why"] == "Au 7 impasse des Essais (342 km aller-retour) : il te faut 93 %"
+
+
+def test_une_ia_ne_leve_pas_le_masque(s, ia):
+    """Un titre piégé ne fait pas ressortir l'adresse écrite par quelqu'un d'autre, ni un lieu retiré depuis."""
+    s.cfg["home"].update(lat=HOME[0], lon=HOME[1], address=CHEZ_NOUS)
+    for i, title in enumerate(("\ue000", "\ue001\ue000", "a\ue000b\ue001c\ue000")):
+        _trip(ia, where="Valmont", title=title, day=_day(1 + i).date().isoformat())
+    weekly.add_trip(s, "Granges", _day(5).date().isoformat(), at="09:00", title="Colis au 7 impasse des Essais")
+    weekly.save_place(s, "Appart", CHEZ_NOUS, HOME[0], HOME[1])
+    assert _trip(ia, where="Appart", day=_day(6).date().isoformat()).status_code == 200
+    s.con.execute("DELETE FROM place")
+    for path in ("trips", "cars", f"trips/what-if?where=Valmont&day={_day(1).date()}&time=09:05"):
+        r = ia.get(f"/api/v1/assistant/{path}")
+        assert r.status_code == 200 and "impasse" not in r.text, (path, r.text[:900])
+
+
 def test_une_ia_ne_remplit_pas_la_liste(s, ia, monkeypatch):
     """Vingt trajets notés par une IA à venir, pas plus ; un trajet passé ou noté dans l'appli ne compte pas."""
     monkeypatch.setattr(assistant, "WRITES_PER_MINUTE", 99)

@@ -6,6 +6,8 @@ y compris une route ajoutée demain. Derrière ce préfixe :
 - aucune commande de la voiture (clim, limite, klaxon, feux), aucun réglage, aucun appareil ni voiture à ajouter ou retirer ;
 - ni position exacte, ni plaque, ni numéro de série : un lieu en mots ;
 - d'une invitation reçue, ni le titre ni le lieu : n'importe qui peut en envoyer une ;
+- rien qui confirme une adresse ou un point qu'elle essaie : tout ce qui dépend des trajets se calcule sous `coarsely`, et ses
+  propres mots lui reviennent tels quels ;
 - trois choses à noter, un prix payé, un tarif, un trajet, sans jamais remplacer en silence ce qui est déjà noté. Un trajet
   noté par une IA ne lance pas la clim (`comfort.departures`).
 Le programme MCP (`mcp_server.py`), sur l'ordinateur où tourne l'IA, ne fait que relayer ces routes."""
@@ -23,12 +25,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import chain, comfort, drive, favorites, money, weekly
+from . import chain, comfort, drive, favorites, insights, limits, money, weekly
 from .energy import heure
 from .forms import DAY, HHMM, MONTH, Entry, Line, TariffIn, tariff_rule
 from .geo import coarse, haversine_km
 from .monthly import MOIS
 from .patterns import DAYS_FR, norm
+from .service import AI_CLOSE, AI_OPEN, Place, coarsely, from_ai
 
 log = logging.getLogger(__name__)
 
@@ -262,9 +265,13 @@ def _pct(v: float | None) -> int | None:
     return None if v is None else chain.whole(v)
 
 
+_AI_TEXT = re.compile(f"{AI_OPEN}([^{AI_OPEN}{AI_CLOSE}]*){AI_CLOSE}")
+
+
 def _no_home(svc, out):
     """L'adresse de la maison ne part jamais chez le fournisseur d'une IA : « maison » suffit. Une adresse sans numéro ni
-    code postal (« Grenoble ») n'en est pas une : la remplacer abîmerait les autres trajets. `out` : toute une réponse."""
+    code postal (« Grenoble ») n'en est pas une : la remplacer abîmerait les autres trajets. `out` : toute une réponse. Ce que
+    l'IA a écrit elle-même (entre les marques de `from_ai`) lui revient tel quel."""
     home, masks = svc.home_place(), []
     ours = [r["address"] for r in svc.con.execute("SELECT address, lat, lon FROM place") if _is_home(svc, r["lat"], r["lon"])]
     full = [a.strip() for a in (svc.cfg["home"].get("address"), home.label if home else None, *ours) if a]
@@ -274,9 +281,10 @@ def _no_home(svc, out):
 
     def clean(x):
         if isinstance(x, str):
+            bits = _AI_TEXT.split(x)   # un morceau sur deux est d'elle
             for m in masks:
-                x = m.sub("maison", x)
-            return x
+                bits[::2] = [m.sub("maison", b) for b in bits[::2]]
+            return "".join(bits).replace(AI_OPEN, "").replace(AI_CLOSE, "")
         return {k: clean(v) for k, v in x.items()} if isinstance(x, dict) else [clean(v) for v in x] if isinstance(x, list) else x
     return clean(out)
 
@@ -288,8 +296,10 @@ def _where(svc, t: dict) -> str | None:
     saved = weekly.find_place(svc, t.get("place") or "")
     if saved:
         return "maison" if _is_home(svc, saved["lat"], saved["lon"]) else saved["name"]
-    if t.get("by_ai") or t.get("source") == "suppose":
-        return t.get("address")
+    if t.get("source") == "suppose":
+        return from_ai(t.get("address"))
+    if t.get("by_ai"):   # ses mots à elle : l'adresse peut venir d'un lieu enregistré, retiré depuis
+        return from_ai(t.get("place"))
     lat, lon = t.get("lat"), t.get("lon")
     if lat is None and t.get("where"):
         with contextlib.suppress(Exception):   # géocodage en panne : reste la comparaison du texte
@@ -312,9 +322,10 @@ def _trip(svc, t: dict) -> AiTrip:
 
 def _driving(svc, line: str | None) -> str | None:
     """La ligne du trajet en cours. Vers une invitation reçue, elle cite son titre, écrit par un inconnu : redite sans lui."""
-    now = drive.live(svc) if line else None
+    with coarsely():
+        now = drive.live(svc) if line else None
     if not now or not now.get("invited"):
-        return line
+        return now.get("line") if now else None
     return ("En route vers une invitation reçue" + (f", arrivée vers {heure(datetime.fromisoformat(now['eta']))}" if now.get("eta") else "")
             + (f" avec {now['arrive_soc']} %" if now.get("arrive_soc") is not None else ""))
 
@@ -323,6 +334,8 @@ def _car(svc) -> AiCar:
     from . import api_v1
     g = api_v1.glance(svc)
     c, h, w = g.car, g.charge, g.weather
+    with coarsely():   # ce qui dépend des trajets : une IA en note vers des points choisis, puis lit ce qui change
+        brief, advice = insights.brief(svc), limits.advice(svc) if g.limit_advice else {}
     charge = AiCharge(station=h.station, fast=h.dc, started=_here(svc, h.started), status=h.status, speed=h.speed_label, target_pct=h.target_pct,
                       target_at=_here(svc, h.eta_target), full_at=_here(svc, h.eta_full), unplug_by=_here(svc, h.unplug_by), unplug_reason=h.unplug_reason,
                       reminder_at=_here(svc, h.remind_at)) if h else None
@@ -330,9 +343,8 @@ def _car(svc) -> AiCar:
                     if x) if w else None
     return AiCar(id=svc.car_id, name=svc.garage.name(svc), battery_pct=c.soc, range_km=c.range_km, plugged=c.plugged,
                  charging=c.charging, charge=charge, place=c.place, reading_age_min=c.age_min, mileage_km=c.mileage_km,
-                 limit_pct=g.limit_pct, limit_advised_pct=g.limit_advice.pct if g.limit_advice else None,
-                 limit_advised_why=g.limit_advice.why if g.limit_advice else None,
-                 summary=" ".join(x for x in (g.brief.title, g.brief.detail) if x) or None, climate=c.hvac_label, weather=sky or None,
+                 limit_pct=g.limit_pct, limit_advised_pct=advice.get("pct"), limit_advised_why=advice.get("why"),
+                 summary=" ".join(x for x in (brief.get("title"), brief.get("detail")) if x) or None, climate=c.hvac_label, weather=sky or None,
                  driving=_driving(svc, g.drive.line if g.drive else None), problem=g.health.text if g.health else None)
 
 
@@ -396,12 +408,11 @@ def what_if(svc, where: str, day: str, at: str, round_trip: bool) -> AiWhatIf:
     f = _place_and_day(svc, where, day, at)
     now, dep = datetime.now(svc.tz), datetime.fromisoformat(f["depart_ts"])
     end = dep + timedelta(days=chain.PROJECT_DAYS)
-    trips = svc.upcoming_trip_list((end - now).total_seconds() / 3600, with_plan=False)
-    mine = {"source": "suppose", "id": "suppose", "title": f["title"], "where": f"{f['lat']},{f['lon']}", "place": f["place"],
+    saved = weekly.find_place(svc, f["place"])
+    mine = {"source": "suppose", "id": "suppose", "title": f["title"] if saved else from_ai(f["title"]), "where": f"{f['lat']},{f['lon']}", "place": f["place"],
             "address": f["address"], "depart": f["depart_ts"], "round_trip": round_trip, "arrive_by": False}
-    trips.append(mine)
-    from .service import coarsely
     with coarsely():
+        trips = [*svc.upcoming_trip_list((end - now).total_seconds() / 3600, with_plan=False), mine]
         chain.plan_all(svc, trips, now)
     p = mine.get("plan")
     if p is None:
@@ -456,10 +467,11 @@ def router(svc, auth) -> APIRouter:
 
     @r.get("/trips", response_model=AiTrips, summary="Les trajets à venir, avec la batterie prévue pour chacun")
     async def trips():
-        from . import insights
-        f = (insights.brief(svc) or {}).get("forecast") or {}
+        with coarsely():
+            f = (insights.brief(svc) or {}).get("forecast") or {}
+            found = svc.upcoming_trip_list(hours=weekly.HORIZON_DAYS * 24)
         cb = f.get("charge_by") or {}
-        return AiTrips(**_stamp(svc), trips=[_trip(svc, t) for t in weekly.week_view(svc).get("trips") or []],
+        return AiTrips(**_stamp(svc), trips=[_trip(svc, t) for t in found],
                        usual_pct_per_day=(f.get("rate") or {}).get("pct_day"), low_at=_here(svc, cb.get("t")), low_pct=f.get("floor"),
                        charge_advised_at=_here(svc, cb.get("advise")))
 
@@ -475,13 +487,16 @@ def router(svc, auth) -> APIRouter:
                        sort: str = Query("mieux", pattern="^(mieux|proche|prix)$"), limit: int = Query(8, ge=1, le=20)):
         from . import api_v1
         named, q = weekly.find_place(svc, near), norm(near)
-        spot = None if named else svc.place("voiture" if not q or q in CAR_WORDS else "maison" if q in HOME_WORDS else near)
-        # d'après le point trouvé, pas d'après le mot : `near=` valait « voiture » et rendait ses distances exactes
-        ours = None if named or not spot else "la voiture" if spot == svc.car_place() else "la maison" if spot == svc.home_place() else None
+        # la voiture et la maison se demandent par leur nom. Une adresse, elle, est cherchée sans jamais dire que c'est la nôtre :
+        # l'IA essaierait les numéros de la rue (28/12/2026)
+        spot = None if named else (svc.place("voiture") if not q or q in CAR_WORDS else svc.home_place() if q in HOME_WORDS else None)
+        ours = None if not spot else "la voiture" if spot == svc.car_place() else "la maison"
+        if not named and not spot and q and q not in CAR_WORDS | HOME_WORDS:
+            spot = Place(*point) if (point := svc.geocode_fn(near)) else None
         if not named and not spot:
             raise HTTPException(404, f"lieu introuvable : {near}")
         at = (named["lat"], named["lon"]) if named else (spot.lat, spot.lon)
-        around, private = named["name"] if named else ours or spot.label, bool(named or ours)
+        around, private = named["name"] if named else ours or from_ai(spot.label), bool(named or ours)
         if private:
             at = coarse(*at)
         if free:
@@ -561,9 +576,11 @@ def router(svc, auth) -> APIRouter:
         row = weekly.add_trip(svc, f["place"], b.day, "matin", b.round_trip, b.title, b.time, f["address"], f["lat"], f["lon"], by_ai=True)
         log.info("trajet noté par une IA")
         hours = (datetime.fromisoformat(row["depart_ts"]) - datetime.now(svc.tz)).total_seconds() / 3600 + 1
-        t = next((t for t in svc.upcoming_trip_list(hours) if t.get("pid") == row["id"]), None)
-        dep, found = datetime.fromisoformat(row["depart_ts"]), _where(svc, {**row, "by_ai": True})   # le lieu trouvé : c'est là que se voit une erreur
-        said = f"Trajet noté : {row['title']}" + (f" ({found})" if found and found != row["title"] else "")
+        with coarsely():
+            t = next(({**t, "source": "suppose"} for t in svc.upcoming_trip_list(hours) if t.get("pid") == row["id"]), None)
+        dep, found = datetime.fromisoformat(row["depart_ts"]), _where(svc, {**row, "source": "suppose"})   # le lieu trouvé : c'est là que se voit une erreur
+        title = row["title"] if weekly.find_place(svc, row["place"]) and not b.title else from_ai(row["title"])
+        said = f"Trajet noté : {title}" + (f" ({found})" if found and found != title else "")
         said += f", {_today(dep)} à {heure(dep)}. Il se change ou se retire dans l'onglet Trajets de l'appli."
         if comfort.auto_on(svc):
             said += " La clim ne partira pas toute seule pour lui, sauf si tu l'enregistres toi-même dans l'appli iPhone."

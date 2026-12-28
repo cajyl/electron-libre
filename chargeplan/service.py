@@ -89,12 +89,27 @@ _COARSE: ContextVar[bool] = ContextVar("lieux_arrondis", default=False)
 def coarsely():
     """Le temps d'un calcul dont le résultat part chez une IA, tous les lieux sont au kilomètre près (geo.coarse) : distance,
     durée, énergie et arrêts en sortent arrondis d'eux-mêmes. Arrondir chaque résultat laissait le point se recalculer en
-    essayant des destinations choisies (second contrôle de sécurité du 23/12/2026)."""
+    essayant des destinations choisies (second contrôle de sécurité du 23/12/2026). Le titre d'un trajet noté par une IA y
+    porte sa marque (`from_ai`), que `assistant._no_home` lit puis retire."""
     token = _COARSE.set(True)
     try:
         yield
     finally:
         _COARSE.reset(token)
+
+
+def is_coarse() -> bool:
+    """À mettre dans la clé de tout ce qu'on garde en mémoire : ce qui est calculé pour une IA ne sert jamais aux applis."""
+    return _COARSE.get()
+
+
+AI_OPEN, AI_CLOSE = "\ue000", "\ue001"   # deux caractères sans dessin, jamais envoyés
+
+
+def from_ai(text: str | None) -> str | None:
+    """Un texte écrit par une IA, marqué pour lui être rendu tel quel. Y cacher l'adresse de la maison lui dirait qu'elle est
+    tombée dessus : elle essaierait les numéros de la rue (contrôle de sécurité du 28/12/2026)."""
+    return AI_OPEN + text.replace(AI_OPEN, "").replace(AI_CLOSE, "") + AI_CLOSE if text else text
 
 
 def _rough(p: Place | None) -> Place | None:
@@ -1008,11 +1023,12 @@ class Service:
             cache = getattr(self, "_trip_cache", None)
             if cache is None:
                 cache = self._trip_cache = {}
-            hit = cache.get((hours, with_plan))
+            key = (hours, with_plan, is_coarse())
+            hit = cache.get(key)
             if hit and _time.monotonic() - hit[0] < 90:
                 return [dict(t) for t in hit[1]]
             res = self._upcoming_trip_list(hours, datetime.now(self.tz), with_plan)
-            cache[(hours, with_plan)] = (_time.monotonic(), res)
+            cache[key] = (_time.monotonic(), res)
             return [dict(t) for t in res]
         return self._upcoming_trip_list(hours, now, with_plan)
 
@@ -1079,11 +1095,13 @@ class Service:
             if twin:  # l'événement le remplace à l'écran, et garde son rappel de la veille
                 twin["reminded"], twin["noted_ts"] = True, twin.get("noted_ts") or r["created_ts"]
                 continue
-            out.append({"source": "semaine", "id": f"pt{r['id']}", "pid": r["id"], "title": r["title"],
+            by_ai = r["source"] == weekly.BY_AI
+            out.append({"source": "semaine", "id": f"pt{r['id']}", "pid": r["id"],
+                        "title": from_ai(r["title"]) if by_ai and is_coarse() else r["title"],
                         "where": f"{r['lat']},{r['lon']}", "place": r["place"], "address": r["address"],
                         "lat": r["lat"], "lon": r["lon"], "depart": r["depart_ts"],
                         "round_trip": bool(r["round_trip"]), "arrive_by": False, "reminded": True,
-                        "by_ai": r["source"] == weekly.BY_AI, "noted_ts": r["created_ts"]})
+                        "by_ai": by_ai, "noted_ts": r["created_ts"]})
         if with_plan:
             chain.plan_all(self, out, now)
         return sorted(out, key=lambda t: t["depart"])
