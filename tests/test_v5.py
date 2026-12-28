@@ -1,8 +1,8 @@
 """v0.5 : les coups de pouce demandés par Augustin le 6/12/2026.
 
-« Il est 20 h, un message doit partir : Hey pépère, t'aurais pas oublié d'aller charger la bagnole ? »,
-avec le %, et trois choix : couper, reporter, ou une alarme dans X temps. Même chose 5 min après le
-branchement : « tu veux un rappel pour venir la débrancher ? ».
+À 20 h, un message doit partir si la voiture n'est pas branchée, avec le %, et trois choix : couper,
+reporter, ou une alarme dans X temps. Même chose après le branchement : « tu veux un rappel pour venir
+la débrancher ? ».
 """
 
 import json
@@ -33,7 +33,7 @@ def _labels(sent_item):
 
 
 def _due(svc, when):  # noqa: F811
-    return notify.send_due(svc.con, svc.cfg["notify"], now=when, check=lambda c, r: nudges.check(svc, c, r))
+    return notify.send_due(svc.con, svc.cfg["notify"], now=when, check=lambda c, r: nudges.check(svc, c, r, when))
 
 
 # ---------------------------------------------------------------- rappel du soir
@@ -43,8 +43,8 @@ def test_rappel_du_soir_part_une_fois_avec_le_pourcentage_et_trois_choix(svc):  
     assert nudges.evening_tick(svc, EVENING - timedelta(hours=1)) == "rien"  # 19 h 05 : trop tôt
     assert nudges.evening_tick(svc, EVENING) == "envoyé"
     title, body, *_ = svc.sent[-1]
-    assert title == "Hey pépère, t'aurais pas oublié de charger la bagnole ?"
-    assert body.startswith("Batterie à 38 % (≈ 152 km) : sous 50 %.")
+    assert title == "Voiture à brancher ce soir"
+    assert body == "Batterie à 38 % (environ 152 km) : sous 50 %."
     assert _labels(svc.sent[-1]) == ["Dans 1 h", "Autre heure…", "Pas ce soir"]
     assert nudges.evening_tick(svc, EVENING + timedelta(minutes=5)) == "déjà fait"
 
@@ -63,7 +63,7 @@ def test_pas_de_rappel_si_branchee(svc):  # noqa: F811
 def test_rappel_du_soir_si_un_trajet_demande_plus(svc, monkeypatch):  # noqa: F811
     from chargeplan.optimize import Need
     _parked(svc, 62)
-    monkeypatch.setattr(svc, "upcoming_need", lambda h=None: Need(78, EVENING + timedelta(hours=14), "Valmont (110 km)"))
+    monkeypatch.setattr(svc, "trip_need", lambda h=None: Need(78, EVENING + timedelta(hours=14), "Valmont (110 km)"))
     assert nudges.evening_tick(svc, EVENING) == "envoyé"
     assert "il te faut 78 % pour Valmont (110 km)" in svc.sent[-1][1]
 
@@ -88,7 +88,7 @@ def test_dans_une_heure_toujours_pas_branchee_ca_insiste(svc):  # noqa: F811
     _parked(svc, 36, when=EVENING + timedelta(minutes=50))
     assert _due(svc, EVENING + timedelta(minutes=61)) == [key]
     title, body, a, _ = svc.sent[-1]
-    assert title == "Toujours pas branchée !" and "36 %" in body and a[0] == 5  # priorité d'alarme
+    assert title == "Rappel : voiture à brancher" and "36 %" in body and a[0] == 5  # priorité d'alarme
 
 
 def test_pas_ce_soir(svc):  # noqa: F811
@@ -109,15 +109,17 @@ def _plug(svc, now):  # noqa: F811
     return session.open_session(svc.con)["id"]
 
 
-def test_question_du_branchement_apres_5_min(svc):  # noqa: F811
+def test_question_du_branchement_apres_le_branchement(svc):  # noqa: F811
     now = datetime(2026, 12, 6, 22, 0, tzinfo=P)
     sid = _plug(svc, now)
     assert svc.sent == []  # rien tout de suite
     assert _due(svc, now + timedelta(minutes=5)) == [f"sess{sid}:ask"]
     title, body, *_ = svc.sent[-1]
-    assert title.startswith("Branchée à") and body.endswith("Je te rappelle de venir la débrancher ?")
+    # l'essentiel tient dans une bannière : la vitesse, la fin, le prix, puis la question
+    assert title == "Ça charge : 7 kW" and body.endswith("Te rappeler demain à 7 h 45 ?")
+    assert " : 80 % vers " in body.splitlines()[0] and "ménage" not in body and len(body) < 130
     labels = _labels(svc.sent[-1])
-    assert labels[0].startswith("Oui, à ") and labels[1:] == ["Autre heure…", "Non merci"]
+    assert labels[0] == "Oui, à 7 h 45" and labels[1:] == ["Autre heure…", "Non merci"]
 
 
 def test_question_abandonnee_si_debranchee_avant(svc):  # noqa: F811
@@ -135,7 +137,7 @@ def test_oui_quand_elle_sera_chargee(svc):  # noqa: F811
     sid = _plug(svc, now)
     r = nudges.remind_unplug(svc, sid, at="target", now=now)
     adv = json.loads(session.open_session(svc.con)["advice"])
-    assert r["remind"] == "target" and r["at"] == datetime.fromisoformat(adv["eta_target"]).isoformat(timespec="minutes")
+    assert r["remind"] == "target" and r["at"] == datetime.fromisoformat(adv["eta_target"]).isoformat(timespec="seconds")
     keys = {x["key"] for x in notify.pending(svc.con, f"sess{sid}:")}
     assert f"sess{sid}:unplug" in keys and f"sess{sid}:ask" not in keys
 
@@ -144,7 +146,7 @@ def test_rappel_dans_x_temps_puis_reporte(svc):  # noqa: F811
     now = datetime(2026, 12, 6, 22, 0, tzinfo=P)
     sid = _plug(svc, now)
     r = nudges.remind_unplug(svc, sid, minutes=90, now=now)
-    assert r["at"] == (now + timedelta(minutes=90)).isoformat(timespec="minutes")
+    assert r["at"] == (now + timedelta(minutes=90)).isoformat(timespec="seconds")
     assert _due(svc, now + timedelta(minutes=91)) == [f"sess{sid}:unplug"]
     assert _labels(svc.sent[-1]) == ["Dans 15 min", "Autre heure…", "C'est fait"]
     nudges.snooze(svc, f"sess{sid}:unplug", minutes=15, now=now + timedelta(minutes=91))
@@ -172,7 +174,7 @@ def test_page_et_api_des_rappels(svc):  # noqa: F811
     key = f"soir:{EVENING.date()}"
     assert c.get("/rappel").status_code == 200
     ctx = c.get("/api/reminders", params={"key": key}).json()
-    assert ctx["kind"] == "soir" and ctx["title"].startswith("Hey pépère")
+    assert ctx["kind"] == "soir" and ctx["title"] == "Voiture à brancher ce soir"
     r = c.post("/api/reminders/snooze", params={"key": key, "minutes": 30})
     assert r.status_code == 200 and "at" in r.json()
     assert c.post("/api/reminders/off", params={"key": key}).json() == {"ok": True}

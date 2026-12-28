@@ -16,10 +16,11 @@
 networks:
   # ------------------------------------------------------------ grilles nationales fixes
   - match: { operator: "^lidl" }
-    ac: { eur_kwh: 0.18 }
-    dc: { eur_kwh: 0.29 }
-    note: "Lidl : prix via l'appli Lidl Plus (offre à durée limitée). Sans l'appli : 0,29 AC / 0,39 DC."
-    verified: 2026-12-05
+    label: Lidl
+    ac: { eur_kwh: 0.29 }
+    dc: { eur_kwh: 0.39 }
+    note: "Lidl : prix sans l'appli."
+    verified: 2026-12-23
     source: https://selectra.info/energie/actualites/marche/lidl-leclerc-recharge-conditions-empreinte-22-kw
 
   - match: { operator: "izivia", name: "izivia fast|mcdonald" }  # l'enseigne réelle est un numéro (« 1261 »)
@@ -52,6 +53,62 @@ networks:
     verified: 2026-11-15
     source: https://www.jechange.fr/energie/electricite/news/recharge-auchan-0-09-euro-kwh-plein-electrique-moins-cher-marche
 
+  # eborn (Savoie, Haute-Savoie, Isère, Drôme...) : le tarif publié dans QualiCharge date de février 2026, 12 à 14 % trop bas. Carte ou smartphone.
+  - match: { id_station: "^FREBN", min_dc_kw: 60.1 }
+    label: eborn
+    dc: { eur_kwh: 0.65 }
+    ac: { eur_kwh: 0.65 }      # la page le dit : le prix de la borne vaut aussi pour sa prise T2
+    idle: [{ eur_min: 0.12, grace_min: 30 }]
+    note: "eborn : 0,65 au-delà de 60 kW."
+    verified: 2026-12-24
+    source: https://www.eborn.fr/tarifs
+
+  - match: { id_station: "^FREBN", min_dc_kw: 25.1 }
+    label: eborn
+    dc: { eur_kwh: 0.573 }
+    ac: { eur_kwh: 0.573 }
+    idle: [{ eur_min: 0.12, grace_min: 30 }]
+    note: "eborn : 0,573 de 25 à 60 kW."
+    verified: 2026-12-24
+    source: https://www.eborn.fr/tarifs
+
+  - match: { id_station: "^FREBN" }
+    label: eborn
+    dc: { eur_kwh: 0.433 }
+    ac: { eur_kwh: 0.433 }
+    idle: [{ from: "08:00", to: "20:00", eur_min: 0.075, grace_min: 30 }]
+    note: "eborn : 0,433 jusqu'à 25 kW."
+    verified: 2026-12-24
+    source: https://www.eborn.fr/tarifs
+
+  # Belib' (Paris), exploité par TotalEnergies avec sa propre grille : prix « visiteur », sans abonnement. Le temps se compte du
+  # branchement au débranchement, voiture pleine ou non ; le site ne donne pas de prix de nuit aux visiteurs.
+  - match: { id_station: "^FRV75", enseigne: "belib", min_dc_kw: 50 }
+    label: Belib'
+    dc: { eur_min: 0.42 }
+    ac: { eur_min: 0.42 }
+    idle: [{ eur_min: 0.42 }]
+    note: "Belib' : 0,42 € par minute branchée, même la charge finie."
+    verified: 2026-12-24
+    source: https://belib.paris/en/offers
+
+  - match: { id_station: "^FRV75", enseigne: "belib", min_ac_kw: 20 }
+    label: Belib'
+    dc: { eur_min: 0.15333 }
+    ac: { eur_min: 0.15333 }
+    idle: [{ eur_min: 0.15333 }]
+    note: "Belib' : 2,30 € par quart d'heure branché, même la charge finie."
+    verified: 2026-12-24
+    source: https://belib.paris/en/offers
+
+  - match: { id_station: "^FRV75", enseigne: "belib" }
+    label: Belib'
+    ac: { eur_kwh: 0.35, eur_min: 0.03867 }
+    idle: [{ eur_min: 0.03867 }]
+    note: "Belib' : 0,35 €/kWh et 0,58 € par quart d'heure branché, même la charge finie."
+    verified: 2026-12-24
+    source: https://belib.paris/en/offers
+
   - match: { operator: "allego" }  # dont les stations « Carrefour Energies » exploitées par Allego
     dc: { eur_kwh: 0.59 }
     ac: { eur_kwh: 0.39 }
@@ -77,13 +134,25 @@ networks:
     verified: 2026-12-07
     source: facture Qwello du 6/12/2026
 
+  - match: { operator: "total ?energies", max_dc_kw: 50 }   # 176 stations rapides sur 554 (23/12/2026)
+    fallback: true
+    confidence: 0.6
+    dc: { eur_kwh: 0.55 }
+    ac: { eur_kwh: 0.55 }
+    windows: [{ from: "00:00", to: "00:00", after_min: 45, eur_min: 0.50, dc: true }]
+    idle: [{ eur_min: 0.50, after_min: 45 }]
+    note: "TotalEnergies : 0,52 à 0,55 jusqu'à 50 kW (haut de fourchette retenu), puis 0,50 €/min après 45 min de connexion, même en charge."
+    verified: 2026-12-23
+    source: https://services.totalenergies.fr/particuliers/energies-vehicules/electrique-rechargeable/pourquoi-choisir-electrique-totalenergies
+
   - match: { operator: "total ?energies" }
     fallback: true
     confidence: 0.6
     dc: { eur_kwh: 0.65 }
     ac: { eur_kwh: 0.55 }
+    windows: [{ from: "00:00", to: "00:00", after_min: 45, eur_min: 0.50, dc: true }]
     idle: [{ eur_min: 0.50, after_min: 45 }]
-    note: "TotalEnergies : 0,52 à 0,55 jusqu'à 50 kW, 0,62 à 0,65 au-delà (haut de fourchette retenu). 0,50 €/min au-delà de 45 min branché."
+    note: "TotalEnergies : 0,62 à 0,65 au-delà de 50 kW (haut de fourchette retenu), puis 0,50 €/min après 45 min de connexion, même en charge."
     verified: 2026-12-06
     source: https://services.totalenergies.fr/particuliers/energies-vehicules/electrique-rechargeable/pourquoi-choisir-electrique-totalenergies
 
@@ -95,9 +164,9 @@ networks:
     windows:
       - { from: "00:00", to: "00:00", after_min: 60, eur_kwh: 0.69, dc: true }
       - { from: "00:00", to: "00:00", after_min: 60, eur_kwh: 0.61, ac: true }
-    idle: [{ eur_min: 0.20, after_min: 60 }]
-    note: "Plenitude à l'acte : kWh à 0,61 (AC) / 0,69 (DC) après la 60e minute. Stationnement 0,12 à 0,30 €/min après 60 min gratuites suivant la fin de charge (compté ici depuis le début, par prudence)."
-    verified: 2026-12-06
+    idle: [{ eur_min: 0.30, grace_min: 60 }]
+    note: "Plenitude à l'acte : kWh à 0,61 (AC) / 0,69 (DC) après la 60e minute. Stationnement 0,12 à 0,30 €/min, 60 min gratuites après la fin de charge."
+    verified: 2026-12-23
     source: https://www.eniplenitude.fr/mobilite-electrique/tarifs
 
   - match: { operator: "evzen|smeg" }
@@ -127,7 +196,7 @@ networks:
       - { from: "20:00", to: "08:00", session_eur: 6.0 }
       - { from: "20:00", to: "08:00", after_kwh: 20, eur_kwh: 0.38 }
     idle: [{ from: "08:00", to: "20:00", eur_min: 0.10, dc: false }]
-    note: "Grille officielle IZIVIA Grand Lyon, tarif visiteur (pass IZIVIA ACCESS, carte bancaire, appli sans compte), bornes jusqu'à 24 kW : 6 €/h le jour à la minute branchée, stationnement compris ; la nuit 6 € de connexion puis 0,38 €/kWh au-delà de 20 kWh. Les bornes « jusqu'à 7 kW » coûtent 3,50 €/h le jour (classement de chaque borne non publié). Pass Grand Lyon Standard (5 €/mois) : 5 €/h et 5 € ; Fréquence (20 €/mois) : 4 €/h et 4 €. Autres badges : prix fixé par leur opérateur, non publié."
+    note: "Grille officielle IZIVIA Grand Lyon, tarif visiteur (pass IZIVIA ACCESS, carte bancaire, appli sans compte), bornes jusqu'à 24 kW : 6 €/h le jour à la minute branchée, stationnement compris ; la nuit 6 € de connexion puis 0,38 € par kWh entamé au-delà de 20 kWh. Les bornes « jusqu'à 7 kW » coûtent 3,50 €/h le jour (classement de chaque borne non publié). Pass Grand Lyon Standard (5 €/mois) : 5 €/h et 5 € ; Fréquence (20 €/mois) : 4 €/h et 4 €. Autres badges : prix fixé par leur opérateur, non publié."
     verified: 2026-12-08
     source: https://izivia.com/installation-bornes-de-recharge/lyon-borne-de-recharge (grille du 01/03/2024, page modifiée le 21/04/2026) ; appli IZIVIA, fiche d'une borne de rue
 
@@ -179,9 +248,9 @@ networks:
   - match: { operator: "electra" }
     fallback: true
     confidence: 0.5
-    dc: { eur_kwh: 0.79 }
-    note: "Electra : 0,39 à 0,79 dans l'appli gratuite selon la station et l'affluence, CB « à partir de » 0,64 à 0,82. Occupation 0,40 €/min au-delà de 80 % si la station est chargée."
-    verified: 2026-12-06
+    dc: { eur_kwh: 0.64 }
+    note: "Electra : 0,39 à 0,64 dans l'appli gratuite selon la station et l'heure, 0,64 par carte bancaire. Occupation 0,40 €/min au-delà de 80 % si la station est chargée."
+    verified: 2026-12-23
     source: https://www.go-electra.com/fr/price/
 
   - match: { operator: "tesla" }
@@ -196,7 +265,7 @@ networks:
     fallback: true
     confidence: 0.5
     dc: { eur_kwh: 0.60 }
-    note: "ENGIE Vianeo : CB à partir de 0,60, appli à partir de 0,54 ; 0,29 de 22h à 8h sur une sélection de bornes par l'appli (jusqu'au 31/12/2026)."
+    note: "ENGIE Vianeo : CB à partir de 0,60, appli à partir de 0,54."
     verified: 2026-12-06
     source: https://www.engie-vianeo.com/tarifs-recharge-voiture-electrique/
 
@@ -216,3 +285,58 @@ networks:
     note: "Sowatt : 0,56 par CB, 0,54 avec la carte Sowatt (source non datée, site en maintenance le 6/12/2026)."
     verified: 2026-12-06
     source: https://www.lachaineev.fr/tarif-57-sowatt.php
+
+# ---------------------------------------------------------------- offres à conditions (24/12/2026)
+# Un prix qui demande une appli, un abonnement ou une heure. La fiche de la borne le dit, le prix affiché et le classement
+# restent ceux de tout le monde. `stations` (une liste) ou `match` (comme plus haut) ; `from` et `until` inclus : passé cette
+# date, l'offre disparaît seule ; `start_between` : heure de début de la charge.
+offers:
+  - label: "ENGIE Vianeo, Super Heures Creuses"
+    from: 2026-04-02
+    until: 2026-12-31
+    start_between: ["22:00", "08:00"]
+    dc: 0.29
+    how: "par l'appli ENGIE Vianeo (compte Vianeo+, carte enregistrée)"
+    verified: 2026-12-23
+    source: https://www.engie-vianeo.com/tarifs-recharge-voiture-electrique/
+    stations: [
+      FRVIAP122010, FRVIAP122011, FRVIAP122013, FRVIAP122014, FRVIAP122016, FRVIAP122017, FRVIAP122020,
+      FRVIAP122025, FRVIAP122029, FRVIAP122034, FRVIAP122040, FRVIAP122041, FRVIAP122042, FRVIAP122043,
+      FRVIAP122045, FRVIAP122047, FRVIAP122048, FRVIAP122049, FRVIAP122051, FRVIAP122055, FRVIAP122056,
+      FRVIAP122057, FRVIAP122058, FRVIAP122059, FRVIAP122060, FRVIAP122062, FRVIAP122063, FRVIAP122064,
+      FRVIAP122065, FRVIAP122066, FRVIAP122069, FRVIAP122070, FRVIAP122071, FRVIAP122072, FRVIAP122076,
+      FRVIAP122077, FRVIAP122080, FRVIAP122082, FRVIAP122084, FRVIAP122087, FRVIAP122088, FRVIAP122089,
+      FRVIAP122091, FRVIAP122092, FRVIAP122097, FRVIAP122098, FRVIAP122101, FRVIAP122145, FRVIAP122168,
+      FRVIAP122177, FRVIAP122181, FRVIAP122236, FRVIAP122243, FRVIAP122244, FRVIAP131001, FRVIAP131002,
+      FRVIAP131003, FRVIAP131004, FRVIAP131005, FRVIAP131006, FRVIAP131008, FRVIAP131009, FRVIAP149002,
+    ]
+
+  - label: "Lidl Plus"
+    match: { operator: "^lidl" }
+    ac: 0.18
+    dc: 0.29
+    how: "par l'appli Lidl Plus"
+    verified: 2026-12-23
+    source: https://selectra.info/energie/actualites/marche/lidl-leclerc-recharge-conditions-empreinte-22-kw
+
+  - label: "Abonnement eborn"
+    match: { id_station: "^FREBN", min_dc_kw: 60.1 }
+    dc: 0.588                  # la page ne dit pas le prix d'un abonné sur la prise T2 d'une borne rapide
+    how: "avec l'abonnement eborn (14 € par an)"
+    verified: 2026-12-24
+    source: https://www.eborn.fr/tarifs
+
+  - label: "Abonnement eborn"
+    match: { id_station: "^FREBN", min_dc_kw: 25.1, max_dc_kw: 60.09 }
+    dc: 0.433
+    how: "avec l'abonnement eborn (14 € par an)"
+    verified: 2026-12-24
+    source: https://www.eborn.fr/tarifs
+
+  - label: "Abonnement eborn"
+    match: { id_station: "^FREBN", max_dc_kw: 25.09 }
+    ac: 0.31
+    dc: 0.31
+    how: "avec l'abonnement eborn (14 € par an)"
+    verified: 2026-12-23
+    source: https://www.eborn.fr/tarifs

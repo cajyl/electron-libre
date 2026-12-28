@@ -12,10 +12,14 @@ voiture prend vraiment sur cette borne. 6 EUR/h à 7 kW = 0,86 EUR/kWh.
 from __future__ import annotations
 
 import json
+import functools
 import math
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+from .money import eur as euros
+from .money import fine
 
 # --------------------------------------------------------------------------
 # Modèle commun
@@ -30,6 +34,7 @@ class SimplePrice:
     time_eur_min: float | None = None
     session_eur: float = 0.0
     free: bool = False
+    flat: bool = False      # forfait tout compris (« 15€ la session entre 18h et 6h »)
     source: str = "inconnu"
     confidence: float = 0.0  # 0..1
     raw: str = ""
@@ -38,7 +43,7 @@ class SimplePrice:
 
     @property
     def known(self) -> bool:
-        return self.free or self.energy_eur_kwh is not None or self.time_eur_min is not None
+        return self.free or self.flat or self.energy_eur_kwh is not None or self.time_eur_min is not None
 
 
 @dataclass
@@ -56,14 +61,11 @@ class CostEstimate:
 # 1) Parsing du texte libre v2
 # --------------------------------------------------------------------------
 
-_NUM = r"(\d+(?:[.,]\d+)?)"
+_NUM = r"(?<!\d)(\d{1,5}(?:[.,]\d{1,8})?)"   # bornés : 300 chiffres de suite prenaient 24 ms par borne (revue du 23/12/2026)
 _EUR = r"(?:€|\x80|eur(?:os?)?|e\b)"  # \x80 : le symbole euro mal encodé (Windows-1252), fréquent dans la base
 _CTS = r"(?:cts?|centimes?|c€|cents?)"
 _TTC = r"(?:\s*(?:ttc|ht))?"
-
-
-def _e(x: float) -> str:
-    return f"{x:.2f}".replace(".", ",")
+_HT = re.compile(r"\bh\.?t\b|kwh\s*ht\b", re.I)
 
 
 def _f(s: str) -> float:
@@ -81,7 +83,7 @@ _PATTERNS = [
     ("hour", re.compile(_NUM + r"\s*" + _EUR + _TTC + r"\s*(?:/|par|de\s+l'|l')\s*(?:h\b|heure)", re.I), 1.0),
     # forfait
     ("session", re.compile(_NUM + r"\s*" + _EUR + r"\s*\+", re.I), 1.0),  # « 2€ + 0.59€ / kWh »
-    ("session", re.compile(_NUM + r"\s*" + _EUR + _TTC + r"\s*(?:/|par)\s*(?:session|charge|recharge|connexion)", re.I), 1.0),
+    ("session", re.compile(_NUM + r"\s*" + _EUR + _TTC + r"\s*(?:/|par|la)\s*(?:session|charge|recharge|connexion)", re.I), 1.0),
     ("session", re.compile(r"(?:frais|forfait)\s*(?:de\s*)?(?:connexion|session|d[ée]marrage|acc[eè]s)?\s*(?::|de)?\s*" + _NUM + r"\s*" + _EUR, re.I), 1.0),
 ]
 
@@ -89,10 +91,28 @@ _PATTERNS = [
 # Un prix public au kWh hors de cette fourchette est une erreur de saisie (« 6ct », « 2€/kWh »...)
 PLAUSIBLE_EUR_KWH = (0.05, 1.5)
 
+# « entre 6h et 18h », « de 22 h à 7 h » : le texte libre a des créneaux, qu'on ne sait pas rattacher à un prix
+_SLOT = re.compile(r"\b(?:entre|de)\s*(\d{1,2})\s*h(\d{2})?\s*(?:et|à|a)\s*(\d{1,2})\s*h(\d{2})?", re.I)
+_IDLE_BEFORE = re.compile(r"sans charger|apr[eè]s (?:la |une )?(?:re)?charge|hors charge|charge termin[ée]e", re.I)
 _IDLE = re.compile(r"apr[eè]s|stationnement|occupation|au-del[aà]|fin de (?:la )?charge|idle", re.I)
 
 
-def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimplePrice:
+def _part_at(raw: str, at: datetime) -> str:
+    """« 0,35€/kWh entre 6h et 18h, 15€ la session entre 18h et 6h » : la partie qui vaut à cette heure. Tout le texte si une partie
+    n'a pas son créneau, ou si l'heure tombe dans un seul trou : dans le doute, rien n'est écarté."""
+    parts = [(p, _SLOT.findall(p)) for p in re.split(r"[,;]\s+", raw)]
+    if len(parts) < 2 or any(len(s) != 1 for _, s in parts):
+        return raw
+    now, good = at.hour * 60 + at.minute, []
+    for p, [(h1, m1, h2, m2)] in parts:
+        a, b = int(h1) * 60 + int(m1 or 0), int(h2) * 60 + int(m2 or 0)
+        if a <= now < b if a < b else now >= a or now < b:
+            good.append(p)
+    return good[0] if len(good) == 1 else raw
+
+
+def parse_tarification(text: str | None, gratuit: bool | None = None, at: datetime | None = None) -> SimplePrice:
+    """`at` : l'heure du branchement, pour un texte qui donne un prix par créneau."""
     # borné : un texte de plusieurs milliers de caractères (« frais » suivi d'espaces) faisait tourner les motifs plus
     # d'une minute et gelait le serveur (revue de sécurité du 16/12/2026)
     raw = re.sub(r"\s+", " ", (text or "").strip())[:300]
@@ -103,6 +123,7 @@ def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimpleP
     low = raw.lower()
     if re.fullmatch(r"\s*(gratuit|free|0\s*€?)\s*", low):
         return SimplePrice(energy_eur_kwh=0.0, free=True, source="irve_v2", confidence=0.6, raw=raw)
+    whole, raw = raw, _part_at(raw, at) if at else raw
 
     found: dict[str, list[float]] = {"energy": [], "minute": [], "hour": [], "session": []}
     spans: list[tuple[int, int]] = []
@@ -114,15 +135,15 @@ def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimpleP
                 continue
             spans.append((m.start(), m.end()))
             after = raw[m.end():m.end() + 40].lower()
+            before = re.split(r"[,;.]\s|\+", raw[max(0, m.start() - 40):m.start()])[-1]
             num = _f(m.group(1))
-            if mult == 0.01 and num < 1 and kind == "energy":
-                mult = 1.0  # « 0,35cts/kWh » : ce sont des euros, pas 0,0035 €
-            val = num * mult
-            if re.search(r"\bht\b", (m.group(0) + raw[m.end():m.end() + 4]).lower()) and "ttc" not in m.group(0).lower():
+            # « 0,35cts/kWh » : ce sont des euros, pas 0,0035 €
+            val = num * (1.0 if mult == 0.01 and num < 1 and kind == "energy" else mult)
+            if _HT.search(m.group(0) + raw[m.end():m.end() + 4]) and "ttc" not in m.group(0).lower():
                 val *= 1.2
                 if "prix HT convertis en TTC (+20 %)" not in notes:
                     notes.append("prix HT convertis en TTC (+20 %)")
-            if kind in ("minute", "hour") and _IDLE.search(after):
+            if kind in ("minute", "hour") and (_IDLE.search(after) or _IDLE_BEFORE.search(before)):
                 idle.append(val / (60.0 if kind == "hour" else 1.0))
                 continue
             found[kind].append(val)
@@ -133,7 +154,7 @@ def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimpleP
             found["energy"].append(_f(bare.group(1)))
             notes.append("prix sans unité, supposé au kWh")
 
-    p = SimplePrice(source="irve_v2", raw=raw, notes=notes)
+    p = SimplePrice(source="irve_v2", raw=whole, notes=notes)
     if found["energy"]:
         vals = [v for v in found["energy"] if PLAUSIBLE_EUR_KWH[0] <= v <= PLAUSIBLE_EUR_KWH[1]]
         if len(vals) < len(found["energy"]):
@@ -146,8 +167,11 @@ def parse_tarification(text: str | None, gratuit: bool | None = None) -> SimpleP
         p.time_eur_min = max(mins)
     if found["session"]:
         p.session_eur = max(found["session"])
+        p.flat = raw != whole and not found["energy"] and not mins
     if idle:
-        p.notes.append(f"frais d'occupation après la charge : {max(idle):.2f} €/min, débranche à temps")
+        p.notes.append(f"frais d'occupation après la charge : {fine(max(idle))}/min, débranche à temps")
+    if _SLOT.search(raw) and (mins or found["session"]) or raw != whole:
+        p.notes.append("prix selon l'heure, à lire sur place")
     n = int(p.energy_eur_kwh is not None) + sum(bool(found[k]) for k in ("minute", "hour", "session"))
     if n:
         p.confidence = 0.5 if len(raw) < 60 else 0.35
@@ -179,7 +203,8 @@ _STRUCT_COMP = [
 ]
 
 
-def parse_structured(text: str | None) -> "Tariff | None":
+def parse_structured(text: str | None, vat: float = 1.0) -> "Tariff | None":
+    """`vat` : 1,2 quand l'opérateur écrit ses prix hors taxe."""
     text = (text or "")[:400]   # borné, comme parse_tarification
     if not text or not _STRUCT_HINT.search(text):
         return None
@@ -205,7 +230,7 @@ def parse_structured(text: str | None) -> "Tariff | None":
                 price = _f(m.group(1))
                 if ctype == "ENERGY" and not (PLAUSIBLE_EUR_KWH[0] <= price <= PLAUSIBLE_EUR_KWH[1]):
                     return None
-                cur.components.append({"type": ctype, "price": price})
+                cur.components.append({"type": ctype, "price": round(price * vat, 5)})
                 break
         else:
             return None  # segment inconnu : on ne devine pas
@@ -235,9 +260,46 @@ class Tariff:
     max_price: float | None = None
     start: datetime | None = None
     end: datetime | None = None
+    updated: str | None = None   # dernière mise à jour dite par l'opérateur
+
+
+# au-delà, une erreur de saisie : 1,50 €/kWh, 120 €/h, 100 € de forfait
+PRICE_MAX = {"ENERGY": 1.5, "TIME": 120.0, "PARKING_TIME": 120.0, "FLAT": 100.0}
+ELEMENTS_MAX, COMPONENTS_MAX = 200, 20   # créneaux d'un tarif, prix d'un créneau : relus à chaque minute d'une charge simulée
+
+
+def _finite(v, top: float) -> bool:
+    try:
+        return 0 <= float(v) <= top   # faux aussi pour « pas un nombre »
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def check_element(restr, comps) -> None:
+    """Lève ValueError si un élément de tarif ne peut pas être calculé. Le fichier est public et rempli à la main : une heure écrite
+    « 8h » ou un prix en toutes lettres faisait échouer toute la recherche autour de la borne (revue du 23/12/2026)."""
+    if (not isinstance(restr, dict) or not isinstance(comps, list) or len(comps) > COMPONENTS_MAX
+            or not all(isinstance(c, dict) for c in comps)):
+        raise ValueError("élément illisible")
+    for k in ("start_time", "end_time"):
+        if k in restr and not re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", str(restr[k])):
+            raise ValueError(f"heure illisible : {restr[k]!r}")
+    for k in ("min_kwh", "max_kwh", "min_power", "max_power", "min_duration", "max_duration"):
+        if k in restr and not _finite(restr[k], 1e9):
+            raise ValueError(f"seuil illisible : {k}")
+    if not isinstance(restr.get("day_of_week") or [], list):
+        raise ValueError("jours illisibles")
+    for c in comps:
+        price = c.get("price")
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 <= price <= PRICE_MAX.get(c.get("type"), 120.0):
+            raise ValueError("prix impossible")
+        if c.get("grace_min") is not None and not _finite(c["grace_min"], 1440):
+            raise ValueError("délai illisible")
 
 
 def tariff_from_rows(rows: list[dict]) -> Tariff:
+    if len(rows) > ELEMENTS_MAX:
+        raise ValueError("trop d'éléments")
     rows = sorted(rows, key=lambda r: int(r["element_index"]))
     els = []
     for r in rows:
@@ -245,6 +307,7 @@ def tariff_from_rows(rows: list[dict]) -> Tariff:
         comps = r["price_components"]
         restr = json.loads(restr) if isinstance(restr, str) and restr else (restr or {})
         comps = json.loads(comps) if isinstance(comps, str) and comps else (comps or [])
+        check_element(restr, comps)
         els.append(TariffElement(int(r["element_index"]), restr, comps))
     r0 = rows[0]
 
@@ -254,9 +317,71 @@ def tariff_from_rows(rows: list[dict]) -> Tariff:
         except ValueError:
             return None
 
-    return Tariff(r0["tarif_id"], els, num(r0.get("min_price")), num(r0.get("max_price")))
+    return Tariff(r0["tarif_id"], els, num(r0.get("min_price")), num(r0.get("max_price")), updated=r0.get("updated"))
 
 
+def for_power(tariff: Tariff, kw: float | None) -> Tariff:
+    """Le tarif d'une borne de cette puissance. Lidl écrit « jusqu'à 49 kW : 0,29, à partir de 50 : 0,39 » pour distinguer ses bornes
+    lentes des rapides ; appliqué à la puissance prise à chaque minute, la fin de charge passait à 0,29 (revue du 23/12/2026)."""
+    if not any("min_power" in e.restrictions or "max_power" in e.restrictions for e in tariff.elements):
+        return tariff
+    kw = float(kw or 0)
+
+    def keep(at):
+        return [e for e in tariff.elements if float(e.restrictions.get("min_power") or 0) <= at
+                and not ("max_power" in e.restrictions and at > float(e.restrictions["max_power"]))]
+
+    def energy(els):
+        return any(c.get("type") == "ENERGY" for e in els for c in e.components)
+    els = keep(kw)
+    if not energy(els):   # entre deux paliers (49 et 50 kW) : le palier du dessus, jamais un kWh gratuit
+        above = sorted({float(e.restrictions["min_power"]) for e in tariff.elements if float(e.restrictions.get("min_power") or 0) > kw})
+        els = next((k for k in map(keep, above) if energy(k)), els)
+    els = [TariffElement(e.index, {k: v for k, v in e.restrictions.items() if k not in ("min_power", "max_power")}, e.components)
+           for e in els]
+    return replace(tariff, elements=els)
+
+
+def with_grace(tariff: Tariff, minutes: float | None) -> Tariff:
+    """Le délai connu du réseau avant les frais d'attente, quand le tarif publié ne le dit pas."""
+    if not minutes or not any(c.get("type") == "PARKING_TIME" and c.get("price") for e in tariff.elements for c in e.components):
+        return tariff
+    return replace(tariff, elements=[TariffElement(e.index, e.restrictions, [
+        {**c, "grace_min": c.get("grace_min") or minutes} if c.get("type") == "PARKING_TIME" else c for c in e.components])
+        for e in tariff.elements])
+
+
+def idle_note(tariff: Tariff) -> str | None:
+    """« après la charge : 0,075 €/min de 8 h à 20 h, au bout de 30 min » : ce qu'on n'apprenait qu'une fois branché."""
+    best = max(((float(c["price"]), e, c) for e in tariff.elements for c in e.components
+                if c.get("type") == "PARKING_TIME" and float(c.get("price") or 0) > 0), key=lambda x: x[0], default=None)
+    if not best:
+        return None
+    price, e, c = best
+    r = e.restrictions
+    hours = f" de {_h(r.get('start_time'))} à {_h(r.get('end_time'))}" if r.get("start_time") or r.get("end_time") else ""
+    grace = f", au bout de {float(c['grace_min']):.0f} min" if c.get("grace_min") else ""
+    return f"après la charge : {fine(price / 60)}/min{hours}{grace}"
+
+
+def congestion_note(tariff: Tariff) -> str | None:
+    """Les frais d'affluence de Tesla : ils dépendent du monde sur place, donc dits, jamais comptés."""
+    best = max(((float(c["price"]), e.restrictions) for e in tariff.elements for c in e.components
+                if c.get("type") == "CONGESTION_TIME" and float(c.get("price") or 0) > 0), key=lambda x: x[0], default=None)
+    if not best:
+        return None
+    price, r = best
+    soc = r.get("min_vehicle_soc")   # rempli à la main dans un fichier public : illisible, on dit le reste
+    above = f" et de batterie au-dessus de {float(soc):.0f} %" if soc and soc is not True and _finite(soc, 100) else ""
+    return f"en cas d'affluence{above} : jusqu'à {fine(price / 60)}/min en plus"
+
+
+def _h(s: str | None) -> str:
+    m = _hhmm(s or "00:00") % 1440
+    return "minuit" if m == 0 else f"{m // 60} h" + (f" {m % 60:02d}" if m % 60 else "")
+
+
+@functools.lru_cache(maxsize=512)   # les mêmes heures relues à chaque minute simulée de chaque borne
 def _hhmm(s: str) -> int:
     h, m = s.split(":")[:2]
     return int(h) * 60 + int(m)
@@ -297,36 +422,49 @@ def _restriction_ok(r: dict, now: datetime, elapsed_s: float, kwh: float, power_
 
 def _active(tariff: Tariff, ctype: str, now: datetime, elapsed_min: float, kwh: float, p: float):
     for el in tariff.elements:
-        if not _restriction_ok(el.restrictions, now, elapsed_min * 60, kwh, p):
-            continue
-        for c in el.components:
+        for c in el.components:   # le type d'abord : la plupart des créneaux n'ont ni forfait ni prix à la minute
             if c.get("type") == ctype:
-                return c
+                if _restriction_ok(el.restrictions, now, elapsed_min * 60, kwh, p):
+                    return c
+                break
     return None
 
 
-def rates_at(tariff: Tariff, now: datetime, elapsed_min: float = 0.0, kwh: float = 0.0,
-             power_kw: float = 7.0) -> dict:
-    """Prix en vigueur à un instant : EUR/kWh, EUR/h en charge, EUR/h d'occupation (après la charge)."""
+def rates_at(tariff: Tariff, now: datetime, elapsed_min: float = 0.0, kwh: float = 1.0,
+             power_kw: float = 7.0, idle_min: float = math.inf) -> dict:
+    """Prix en vigueur à un instant : EUR/kWh, EUR/h en charge, EUR/h d'occupation (après la charge).
+
+    `kwh` : 1 par défaut, la charge a commencé (Plenitude pose ses frais d'attente « à partir de 0,1 kWh ») ; `idle_min` : minutes
+    d'attente depuis la fin de la charge, pour les réseaux qui laissent un délai."""
     e = _active(tariff, "ENERGY", now, elapsed_min, kwh, power_kw)
     t = _active(tariff, "TIME", now, elapsed_min, kwh, power_kw)
     pk = _active(tariff, "PARKING_TIME", now, elapsed_min, kwh, 0.0)
+    if pk and idle_min < float(pk.get("grace_min") or 0):
+        pk = None
     return {"eur_kwh": float(e["price"]) if e else 0.0,
             "eur_h_charging": float(t["price"]) if t else 0.0,
             "eur_h_idle": float(pk["price"]) if pk else 0.0}
 
 
+def later(t: datetime, minutes: float) -> datetime:
+    """`minutes` plus tard pour de vrai : la nuit du changement d'heure, ajouter à l'heure locale se trompe d'une heure."""
+    if t.tzinfo is None:
+        return t + timedelta(minutes=minutes)
+    return (t.astimezone(timezone.utc) + timedelta(minutes=minutes)).astimezone(t.tzinfo)
+
+
 def evaluate_tariff(tariff: Tariff, start: datetime, slices: list[tuple[float, float, float]],
-                    idle_minutes: float = 0.0) -> tuple[float, str]:
+                    idle_minutes: float = 0.0, elapsed: float = 0.0) -> tuple[float, str]:
     """Coût d'une session décrite par des tranches (minutes, kWh réseau, kW).
 
     Sémantique OCPI : pour chaque type de composant, le premier élément dont les
     restrictions sont satisfaites s'applique. ENERGY en EUR/kWh, TIME et PARKING_TIME
-    en EUR/h, FLAT une fois. `idle_minutes` : temps branché après la fin de la charge.
+    en EUR/h, FLAT une fois. `idle_minutes` : temps branché après la fin de la charge ; `elapsed` : déjà branché
+    avant `start` (les tarifs à la durée comptent depuis le branchement).
     """
     energy_cost = time_cost = parking_cost = flat = 0.0
     kwh_tot = 0.0
-    t = 0.0
+    t = elapsed
     now = start
     flat_done = False
     p = 0.0
@@ -351,26 +489,27 @@ def evaluate_tariff(tariff: Tariff, start: datetime, slices: list[tuple[float, f
                 time_cost += float(c["price"]) * dm / 60.0
             t += dm
             kwh_tot += dk
-            now = start + timedelta(minutes=t)
+            now = later(start, t - elapsed)
 
-    n_idle = int(math.ceil(idle_minutes))
+    n_idle, waited = int(math.ceil(idle_minutes)), 0.0
     for _ in range(n_idle):
         dm = min(1.0, idle_minutes)
         c = _active(tariff, "PARKING_TIME", now, t, kwh_tot, 0.0)
-        if c:
+        if c and waited >= float(c.get("grace_min") or 0):
             parking_cost += float(c["price"]) * dm / 60.0
+        waited += dm
         t += dm
         idle_minutes -= dm
-        now = start + timedelta(minutes=t)
+        now = later(start, t - elapsed)
 
     total = energy_cost + time_cost + parking_cost + flat
     if tariff.min_price is not None:
         total = max(total, tariff.min_price)
     if tariff.max_price is not None:
         total = min(total, tariff.max_price)
-    detail = f"énergie {_e(energy_cost)} € + temps {_e(time_cost)} € + forfait {_e(flat)} €"
+    detail = f"énergie {euros(energy_cost)} + temps {euros(time_cost)} + forfait {euros(flat)}"
     if parking_cost:
-        detail += f" + occupation {_e(parking_cost)} €"
+        detail += f" + occupation {euros(parking_cost)}"
     return total, detail
 
 
@@ -378,18 +517,14 @@ def tariff_to_simple(tariff: Tariff, at: datetime) -> SimplePrice:
     """Résumé lisible (prix kWh / minute à une heure donnée) pour l'affichage."""
     sp = SimplePrice(source="irve_v3", confidence=0.85)
     for ctype in ("ENERGY", "TIME", "FLAT"):
-        for el in tariff.elements:
-            if _restriction_ok({k: v for k, v in el.restrictions.items()
-                                if k in ("start_time", "end_time", "day_of_week")}, at, 0, 0, 0):
-                c = next((c for c in el.components if c.get("type") == ctype), None)
-                if c:
-                    if ctype == "ENERGY":
-                        sp.energy_eur_kwh = float(c["price"])
-                    elif ctype == "TIME":
-                        sp.time_eur_min = float(c["price"]) / 60.0
-                    else:
-                        sp.session_eur = float(c["price"])
-                    break
+        # au début de la charge : un prix à la minute qui ne court qu'après une heure n'est pas « 0,50 €/min » dès le branchement
+        c = _active(tariff, ctype, at, 0, 1.0, 0)
+        if c and ctype == "ENERGY":
+            sp.energy_eur_kwh = float(c["price"])
+        elif c and ctype == "TIME":
+            sp.time_eur_min = float(c["price"]) / 60.0 or None
+        elif c:
+            sp.session_eur = float(c["price"])
     return sp
 
 
@@ -413,6 +548,8 @@ class NetworkRule:
     # (réseaux dont le prix varie d'une station à l'autre : Electra, Power Dot, Tesla...).
     fallback: bool = False
     confidence: float = 0.95
+    verified: str = ""       # AAAA-MM-JJ : le jour où ce prix a été lu
+    source: str = ""
     personal: bool = False  # ton tarif (« Mon tarif », mes_prix.yaml) : passe avant tout, même les prix publiés
 
     def has_schedule(self) -> bool:
@@ -439,7 +576,8 @@ def load_network_rules(data: dict | None) -> list[NetworkRule]:
                                  float(item.get("session_eur", 0.0) or 0.0), item.get("label", ""),
                                  bool(item.get("fallback", False)),
                                  float(item.get("confidence", 0.5 if item.get("fallback") else 0.95)),
-                                 bool(item.get("personal", False))))
+                                 verified=str(item.get("verified") or ""), source=str(item.get("source") or ""),
+                                 personal=bool(item.get("personal", False))))
     return rules
 
 
@@ -447,7 +585,7 @@ MATCH_FIELDS = ("name", "operator", "enseigne", "address", "id_station")
 # conditions chiffrées : `max_dc_kw: 24` = la règle ne vaut que pour les stations dont le DC ne dépasse pas 24 kW ;
 # `min_dc_kw: 50` = seulement celles qui en ont au moins 50 (les hubs rapides de Lyon, 8/12/2026)
 NUMERIC_MATCH = {"max_dc_kw": "max_dc_kw"}
-NUMERIC_MIN = {"min_dc_kw": "max_dc_kw"}
+NUMERIC_MIN = {"min_dc_kw": "max_dc_kw", "min_ac_kw": "max_ac_kw"}
 
 
 def _field(station: dict, key: str) -> str:
@@ -506,8 +644,8 @@ def rule_tariff(r: NetworkRule, dc: bool) -> Tariff:
             restr = {"start_time": i["from"], "end_time": i.get("to", "00:00")}
         if i.get("after_min"):
             restr["min_duration"] = float(i["after_min"]) * 60
-        els.append(TariffElement(len(els), restr, [{"type": "PARKING_TIME", "price": i["eur_min"] * 60,
-                                                    "step_size": 60}]))
+        els.append(TariffElement(len(els), restr, [{"type": "PARKING_TIME", "price": i["eur_min"] * 60, "step_size": 60,
+                                                    **({"grace_min": i["grace_min"]} if i.get("grace_min") else {})}]))
     comps = []
     if base.energy_eur_kwh is not None:
         comps.append({"type": "ENERGY", "price": base.energy_eur_kwh, "step_size": 1})
@@ -544,13 +682,13 @@ def match_network(rules: list[NetworkRule], station: dict, dc: bool, at: datetim
 def estimate_cost(slices: list[tuple[float, float, float]], start: datetime,
                   simple: SimplePrice | None = None, tariff: Tariff | None = None,
                   tariff_source: str = "irve_v3", idle_minutes: float = 0.0,
-                  confidence: float | None = None) -> CostEstimate:
+                  confidence: float | None = None, elapsed: float = 0.0) -> CostEstimate:
     kwh = sum(s[1] for s in slices)
     minutes = sum(s[0] for s in slices)
     if kwh <= 0:
         return CostEstimate(None, 0.0, 0.0, None, "aucune", 0.0, "pas de charge possible")
     if tariff is not None:
-        total, detail = evaluate_tariff(tariff, start, slices, idle_minutes)
+        total, detail = evaluate_tariff(tariff, start, slices, idle_minutes, elapsed)
         conf = confidence if confidence is not None else 0.95 if tariff_source == "manuel" else 0.85
         return CostEstimate(total, kwh, minutes, total / kwh, tariff_source, conf, detail)
     if simple is None or not simple.known:
@@ -560,7 +698,7 @@ def estimate_cost(slices: list[tuple[float, float, float]], start: datetime,
     e = (simple.energy_eur_kwh or 0.0) * kwh
     t = (simple.time_eur_min or 0.0) * minutes
     total = e + t + (simple.session_eur or 0.0)
-    detail = f"énergie {_e(e)} € + temps {_e(t)} € + forfait {_e(simple.session_eur or 0)} €"
+    detail = f"énergie {euros(e)} + temps {euros(t)} + forfait {euros(simple.session_eur or 0)}"
     if simple.time_eur_min and minutes:
         avg_kw = kwh / (minutes / 60)
         detail += f" (temps facturé à {avg_kw:.1f} kW moyens pour ta voiture)".replace(".", ",")

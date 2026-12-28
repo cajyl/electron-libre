@@ -15,10 +15,12 @@ vehicle:
   ac_effective_kw: null
   renault:
     locale: fr_FR
-    vin: null               # une voiture par serveur ; null : `renault-login` demande laquelle si le compte en a plusieurs
+    vin: null               # la première voiture ; null : `renault-login` demande laquelle si le compte en a plusieurs.
+                            # Les suivantes ne s'écrivent pas ici : `chargeplan voitures --ajouter compte`
   poll_minutes: 30          # relevé normal
   poll_minutes_charging: 10 # relevé quand la voiture est branchée (détection de charge bloquée)
   poll_minutes_driving: 5   # voiture éveillée ou « je prends la voiture » (0 : jamais) ; réglable aussi dans les applis
+  peek_minutes: 5           # entre deux relevés, la batterie seule : voir vite un branchement raté ou une coupure (0 : jamais)
 
 home:
   address: null             # OBLIGATOIRE : "12 rue de la Gare, 38000 Grenoble" (ou lat et lon ci-dessous)
@@ -31,6 +33,13 @@ home:
   #   eur_kwh: 0.2001         # heures pleines
   #   windows:
   #     - {from: "22:30", to: "06:30", eur_kwh: 0.1589}
+
+prices:
+  vat_rate: 20              # TVA de la recharge, pour voir les prix hors taxe (Plus, Prix affichés)
+
+fuel:                       # le bilan compare tes kilomètres à ceux d'une voiture à essence
+  l_100: 6.7                # litres aux 100 km : la moyenne des voitures à essence en France en 2024 (CCFA, d'après le
+                            #   ministère) ; mets celle de ton ancienne voiture, ou 0 pour ne rien comparer
 
 charging:
   daily_target_pct: 80      # objectif au quotidien (ménage la batterie)
@@ -102,7 +111,7 @@ notify:
 # appli iPhone signée par ta propre équipe Apple (payante). Une clé APNs par environnement (« Sandbox » pour une
 # appli installée depuis Xcode, « Production » pour TestFlight et l'App Store), réservée au topic de ton appli ; le
 # fichier .p8 se pose dans data/ (droits 600), jamais dans ce fichier. Sans clé, rien ne part et l'appli se met à
-# jour seule en arrière-plan quand iOS le permet. Les alertes écrites passent toujours par ntfy. Les activités en
+# jour seule en arrière-plan quand iOS le permet. Les alertes écrites arrivent alors dans l'appli ; sinon, par ntfy. Les activités en
 # direct passent par des canaux de diffusion (iOS 18) : le serveur doit pouvoir joindre le port 2196 (bac à sable :
 # 2195) d'Apple pour les créer. Voir ios/README.md.
 # apns:
@@ -119,7 +128,7 @@ irve:
   datasets: null            # null = base nationale du Point d'accès national (dédoublonnée)
   urls: {}                  # pour figer des URLs : {statique: ..., dynamique: ..., tarifs: ...}
   dynamic_minutes: 60        # temps réel des bornes : 10 Mo par téléchargement
-  dynamic_minutes_active: 15 # quand la voiture est branchée
+  dynamic_minutes_active: 15 # quand la voiture est branchée ou en route
   static_hour: 4
 
 api:

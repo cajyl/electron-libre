@@ -19,7 +19,7 @@ class StationScreen(ctx: CarContext, private val st: Station) : Screen(ctx) {
         val pane = Pane.Builder()
         pane.addRow(
             Row.Builder()
-                .setTitle(Fmt.free(st.free, st.total)?.replaceFirstChar { it.uppercase() } ?: "État non publié")
+                .setTitle(st.stateText().replaceFirstChar { it.uppercase() })
                 .text(listOfNotNull(
                     Fmt.power(st.dc, st.maxKw),
                     Fmt.km(st.distanceKm).ifEmpty { null },
@@ -28,8 +28,8 @@ class StationScreen(ctx: CarContext, private val st: Station) : Screen(ctx) {
         )
         pane.addRow(
             Row.Builder()
-                .setTitle(st.eurKwh?.let { "${Fmt.eur(it)} le kWh pour ta voiture" } ?: "Prix inconnu")
-                .text(if (st.eur != null && st.minutes != null) "Jusqu'à 80 % : ${Fmt.eur(st.eur)} en ${st.minutes} min" else null)
+                .setTitle(st.eurKwh?.let { if (it == 0.0) "Gratuite" else "${Fmt.eur(it)} le kWh pour ta voiture" } ?: "Prix inconnu")
+                .text(if (st.eur != null && st.eur > 0 && st.minutes != null) "Jusqu'à 80 % : ${Fmt.eur(st.eur)} en ${st.minutes} min" else null)
                 .build()
         )
         pane.addRow(

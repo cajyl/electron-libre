@@ -6,7 +6,9 @@
 > **Un APK construit avec `electron.key` contient ta clé : ne le donne à personne, ne l'envoie pas sur Google Play.**
 > Qui a l'APK peut lire ta voiture et la commander (clim, klaxon, limite de charge).
 
-Appli de la catégorie **recharge** de la Car App Library 1.7.0 : elle s'affiche dans l'hôte de gabarits de Google
+L'icône est celle de l'iPhone, tirée par `ios/tools/icones.sh` : à relancer si elle change, jamais retouchée ici.
+
+Appli de la catégorie **lieux** (POI, qui remplace « recharge ») de la Car App Library 1.7.0 : elle s'affiche dans l'hôte de gabarits de Google
 de l'écran openR link, lit la voiture en direct et parle au serveur par l'API v1 (`docs/API.md`). Rien n'est
 calculé dans la voiture.
 
@@ -14,7 +16,8 @@ calculé dans la voiture.
 
 - **Accueil** (carte et liste) : en tête la batterie (`64 %, 262 km`, « en charge » s'il y a lieu) et le mot du
   jour, qui ouvrent l'écran de la voiture ; puis les bornes favorites à portée (★1, ★2, ★3), puis les meilleures
-  autres pour la voiture. Repère vert si un point est libre, orange sinon ; la distance est affichée par la voiture
+  autres pour la voiture. Repère bleu si un point est libre, neutre sinon ; l'état est écrit en mots, « état inconnu »
+  quand la borne ne le publie pas ; la distance est affichée par la voiture
   elle-même, dans ses unités. Bouton Actualiser.
 - **Fiche d'une borne** : points libres, puissance et distance, prix au kWh pour la voiture et coût jusqu'à 80 %,
   fiabilité sur 100 avec ses raisons, adresse et horaires ; **Y aller** confie l'itinéraire à l'appli de
@@ -24,7 +27,10 @@ calculé dans la voiture.
   et sa raison ; sinon le mot du jour et le prochain trajet. Mis à jour chaque minute.
 - **Relevés** : le % (niveau d'énergie), l'autonomie, la prise branchée (quand la voiture le dit) et la position
   partent au serveur (`POST /api/v1/vehicle/readings`, source `voiture`) à chaque point de % gagné ou perdu, ou
-  toutes les 5 minutes : plus d'heure de retard du cloud Renault.
+  toutes les 5 minutes : plus d'heure de retard du cloud Renault. Un envoi raté repart au passage suivant ; la position
+  porte son heure, et le serveur ignore celle qui a plus de 10 minutes.
+- **Une seule voiture** : l'appli parle toujours de la première voiture du serveur. Dans une seconde voiture, ses relevés
+  iraient dans l'historique de la première : ne l'y installe pas.
 
 ## Serveur et clé
 

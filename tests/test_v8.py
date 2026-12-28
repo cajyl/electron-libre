@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from chargeplan import db, favorites, session
 from chargeplan.api import create_app
+from chargeplan.energy import heure
 from chargeplan.pricing import evaluate_tariff, load_network_rules, match_rule, rule_tariff
 from chargeplan.profiles import load_profile
 from chargeplan.vehicle import VehicleState, store_state
@@ -173,7 +174,7 @@ def test_meteo_actuelle_et_tendance():
         def json(self): return self.d
 
     class C:
-        def get(self, url, params):
+        def get(self, url, params=None):
             return R({"current": {"temperature_2m": -0.3, "weather_code": 56, "is_day": 1},
                       "hourly": {"time": [f"2026-12-07T{h:02d}:00" for h in range(10, 22)],
                                  "temperature_2m": [-0.3, 0, 0.5, 1, 2.2, 2, 1.5, 1, 0.5, 0, 0, -0.5],
@@ -221,7 +222,7 @@ def test_paliers_et_rappel_a_90(svc):  # noqa: F811
     assert (t[3] - t[2]) > (t[1] - t[0]) and m["car"]["soc"] == 100
     sid = svc.con.execute("SELECT id FROM charge_session").fetchone()["id"]
     r = nudges.remind_unplug(svc, sid, soc=90, now=now)
-    assert r["at"] == datetime.fromisoformat(m["steps"][1]["at"]).isoformat(timespec="minutes")
+    assert r["at"] == datetime.fromisoformat(m["steps"][1]["at"]).isoformat(timespec="seconds")
     assert notify.get(svc.con, nudges.unplug_key(sid))["due_ts"]
 
 
@@ -333,35 +334,35 @@ def test_sejour_aller_retour_et_lieu_a_preciser(svc, monkeypatch):  # noqa: F811
     ics = """BEGIN:VCALENDAR
 VERSION:2.0
 BEGIN:VEVENT
-UID:annecy@google.com
-DTSTART;VALUE=DATE:20261224
-DTEND;VALUE=DATE:20261228
-SUMMARY:Séjour Annecy
+UID:valmont@google.com
+DTSTART;VALUE=DATE:20261211
+DTEND;VALUE=DATE:20261214
+SUMMARY:Séjour Valmont
 END:VEVENT
 BEGIN:VEVENT
-UID:marseille@google.com
-DTSTART;VALUE=DATE:20261229
-DTEND;VALUE=DATE:20270103
-SUMMARY:Séjour Marseille
-LOCATION:Marseille, France
+UID:granges@google.com
+DTSTART;VALUE=DATE:20261218
+DTEND;VALUE=DATE:20261222
+SUMMARY:Séjour aux Granges
+LOCATION:Les Granges, France
 END:VEVENT
 END:VCALENDAR"""
     monkeypatch.setattr(agenda, "_fetch", lambda url, max_age_s=300: ics)
     now = datetime(2026, 12, 7, 11, 0, tzinfo=P)
     trips = svc.upcoming_trip_list(hours=45 * 24, now=now, with_plan=False)
     legs = [(t["title"], t.get("leg"), t["where"], t["needs_place"], t["depart"][:16]) for t in trips]
-    assert legs == [("Séjour Annecy", "aller", "Annecy", True, "2026-12-24T09:00"),
-                    ("Séjour Annecy", "retour", "Annecy", True, "2026-12-27T15:00"),
-                    ("Séjour Marseille", "aller", "Marseille, France", False, "2026-12-29T09:00"),
-                    ("Séjour Marseille", "retour", "Marseille, France", False, "2027-01-02T15:00")]
+    assert legs == [("Séjour Valmont", "aller", "Valmont", True, "2026-12-11T09:00"),
+                    ("Séjour Valmont", "retour", "Valmont", True, "2026-12-13T15:00"),
+                    ("Séjour aux Granges", "aller", "Les Granges, France", False, "2026-12-18T09:00"),
+                    ("Séjour aux Granges", "retour", "Les Granges, France", False, "2026-12-21T15:00")]
     # tu précises l'adresse : elle suit l'événement même si tu changes ses dates
-    svc.set_agenda_override("annecy@google.com", where="Talloires-Montmin")
-    ics2 = ics.replace("20261224", "20261223")
+    svc.set_agenda_override("valmont@google.com", where="Valmont-le-Haut")
+    ics2 = ics.replace("20261211", "20261210")
     monkeypatch.setattr(agenda, "_fetch", lambda url, max_age_s=300: ics2)
     t = svc.upcoming_trip_list(hours=45 * 24, now=now, with_plan=False)[0]
-    assert t["where"] == "Talloires-Montmin" and not t["needs_place"] and t["depart"].startswith("2026-12-23")
-    svc.set_agenda_override("marseille@google.com", ignore=True)
-    assert all(x["uid"] != "marseille@google.com" for x in svc.upcoming_trip_list(hours=45 * 24, now=now, with_plan=False))
+    assert t["where"] == "Valmont-le-Haut" and not t["needs_place"] and t["depart"].startswith("2026-12-10")
+    svc.set_agenda_override("granges@google.com", ignore=True)
+    assert all(x["uid"] != "granges@google.com" for x in svc.upcoming_trip_list(hours=45 * 24, now=now, with_plan=False))
 
 
 def test_courbe_dc_lente_mesuree_le_7_12():
@@ -433,7 +434,7 @@ def test_journal_des_requetes_sans_cle():
     from chargeplan.cli import _RedactQuery
     r = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/api/vehicle/image/droite?token=s3cret&x=1", "1.1", 200), None)
     _RedactQuery().filter(r)
-    assert "s3cret" not in r.getMessage() and "token=…" in r.getMessage() and "x=1" in r.getMessage()
+    assert "s3cret" not in r.getMessage() and "/api/vehicle/image/droite?… " in r.getMessage()
 
 
 def test_api_v1_contrat_des_applis(svc):  # noqa: F811
@@ -523,7 +524,7 @@ def test_etat_de_la_clim_honnete(svc):  # noqa: F811
     now = datetime(2026, 12, 8, 10, 20, tzinfo=timezone.utc)
     assert comfort.hvac_view(svc, "on", "2026-12-08T10:15:00Z", now)["state"] == "on"
     v = comfort.hvac_view(svc, "on", "2026-12-08T10:00:00Z", now)
-    assert v["state"] == "on_stale" and "11 h 00" in v["label"]  # heure de Paris
+    assert v["state"] == "on_stale" and "11 h" in v["label"]  # heure de Paris
     assert comfort.hvac_view(svc, "on", "2026-12-08T05:00:00Z", now)["state"] is None
     assert comfort.hvac_view(svc, "on", None, now)["state"] is None
     assert comfort.hvac_view(svc, "off", "2026-12-08T10:00:00Z", now)["state"] == "off"
@@ -550,7 +551,7 @@ def test_clim_avant_les_departs(svc):  # noqa: F811
         # un départ noté : 2 °C dehors (temp_fn des tests), donc lancement 20 min avant, à la température choisie
         at = datetime.now(svc.tz) + timedelta(hours=3)
         r = c.post("/api/v1/climate/departure", headers=H, json={"at": f"{at:%H:%M}", "temperature": 20}).json()
-        assert r["ok"] and f"pour ton départ de {at.hour} h {at:%M}" in r["detail"] and "20 °C" in r["detail"]
+        assert r["ok"] and f"pour ton départ de {heure(at)}" in r["detail"] and "20 °C" in r["detail"]
         dep = r["plan"]["departures"][0]
         assert any(x["manual"] and x["temp"] == 20 for x in r["plan"]["planned"])
         # le mode auto coupé : le départ noté à la main reste préparé

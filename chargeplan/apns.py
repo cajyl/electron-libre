@@ -74,24 +74,28 @@ class APNs:
     async def send(self, client, env: str, device_token: str, topic: str, push_type: str, payload: dict,
                    priority: int = 10, expiration: int | None = None, collapse_id: str | None = None) -> tuple[int, str | None]:
         """Un envoi : (code HTTP, raison d'Apple). 200 : accepté ; 410 ou BadDeviceToken : jeton à oublier."""
+        url, headers = self._request(env, device_token, topic, push_type, priority, expiration, collapse_id)
+        r = await _post(client, url, headers, payload)
+        return (0 if isinstance(r, Exception) else r.status_code), _reason(r)
+
+    def send_alert(self, client, env: str, device_token: str, topic: str, payload: dict, priority: int = 10,
+                   expiration: int | None = None, collapse_id: str | None = None) -> tuple[int, str | None]:
+        """Un message affiché, envoyé sans attendre la boucle principale (`notify.send` est une fonction simple)."""
+        url, headers = self._request(env, device_token, topic, "alert", priority, expiration, collapse_id)
+        try:
+            r = client.post(url, json=payload, headers=headers)
+        except Exception as e:  # noqa: BLE001
+            r = e
+        return (0 if isinstance(r, Exception) else r.status_code), _reason(r)
+
+    def _request(self, env, device_token, topic, push_type, priority, expiration, collapse_id) -> tuple[str, dict]:
         headers = {"authorization": f"bearer {self.bearer()}", "apns-topic": topic, "apns-push-type": push_type,
                    "apns-priority": str(priority)}
         if expiration is not None:
             headers["apns-expiration"] = str(int(expiration))
         if collapse_id:
             headers["apns-collapse-id"] = collapse_id[:64]
-        url = f"{HOSTS.get(env, HOSTS['production'])}/3/device/{device_token}"
-        try:
-            r = await client.post(url, json=payload, headers=headers)
-        except Exception as e:  # noqa: BLE001
-            return 0, str(e)[:120]
-        reason = None
-        if r.status_code != 200:
-            try:
-                reason = r.json().get("reason")
-            except Exception:  # noqa: BLE001
-                reason = r.text[:120] or None
-        return r.status_code, reason
+        return f"{HOSTS.get(env, HOSTS['production'])}/3/device/{device_token}", headers
 
 
 class Keys:
@@ -185,4 +189,10 @@ def client():
     return httpx.AsyncClient(http2=True, timeout=15)
 
 
-__all__ = ["APNs", "Keys", "from_config", "create_channel", "broadcast", "apple_date", "client", "GONE", "HOSTS"]
+def sync_client():
+    import httpx
+    from . import net
+    return httpx.Client(http2=True, timeout=net.TIMEOUT_S)
+
+
+__all__ = ["APNs", "Keys", "from_config", "create_channel", "broadcast", "apple_date", "client", "sync_client", "GONE", "HOSTS"]

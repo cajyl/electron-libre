@@ -13,6 +13,12 @@ val local = Properties().apply {
 
 fun quoted(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+// un numéro qui monte à chaque construction, comme sur iPhone ; 1 hors d'un dépôt git
+val commits = providers.exec {
+    commandLine("git", "rev-list", "--count", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().toIntOrNull() ?: 1 }
+
 android {
     namespace = "com.cajyl.electronlibre"
     compileSdk = 36
@@ -21,7 +27,7 @@ android {
         applicationId = "com.cajyl.electronlibre"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = commits.get()
         versionName = "0.1"
         buildConfigField("String", "SERVER_URL", quoted(local.getProperty("electron.url", "http://10.0.2.2:8080")))
         buildConfigField("String", "API_KEY", quoted(local.getProperty("electron.key", "")))

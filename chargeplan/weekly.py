@@ -124,14 +124,15 @@ def ask(svc, now: datetime, reminder: bool = False, mode: str = "semaine") -> bo
             lines.append(f"Souvent le {h['day']} : {h['place']}.")
         lines.append(f"Des déplacements d'ici {DAYS_FR[last.weekday()]} ? Je te dis s'il faut brancher cette nuit.")
         title = "Rappel : ta semaine en voiture" if reminder else "Ta semaine en voiture"
+    # notée d'abord : si rien ne s'écrit, elle attend, au lieu de repartir tous les quarts d'heure
+    st = _meta(svc, key, {})
+    st.update({"status": "asked", "asked_ts": now.isoformat(), "reasked": reminder or st.get("reasked", False)})
+    _set(svc, key, st)
     notify.send(svc.cfg["notify"], title, "\n".join(lines), 3, ["calendar"], None, [
         notify.action_view("Répondre", api, "/#/trajets"),
         notify.action_http("Rien de prévu", api, f"/api/week/none?mode={mode}"),
         notify.action_http("Dans 3 h", api, f"/api/week/snooze?minutes=180&mode={mode}"),
     ], kind=mode)
-    st = _meta(svc, key, {})
-    st.update({"status": "asked", "asked_ts": now.isoformat(), "reasked": reminder or st.get("reasked", False)})
-    _set(svc, key, st)
     return True
 
 
@@ -226,8 +227,15 @@ HORIZON_DAYS = 365   # un an (22/12/2026, 45 jours avant : trop court pour des v
 ASKED_DAYS = 8       # les jours que propose la question de la semaine
 
 
+BY_AI = "ia"         # planned_trip.source d'un trajet noté par une IA, jusqu'à ce que tu l'enregistres dans l'appli
+
+
 class BadTrip(ValueError):
     """Départ impossible (déjà passé, trop lointain, date illisible) ; un lieu introuvable reste un ValueError."""
+
+
+class SameTrip(BadTrip):
+    """Le même lieu à la même heure : un double toucher, ou l'appli et le web en même temps."""
 
 
 def _trip_fields(svc, where: str, day: str, slot: str, at: str | None, title: str | None, address: str | None,
@@ -263,21 +271,28 @@ def _trip_fields(svc, where: str, day: str, slot: str, at: str | None, title: st
 
 def add_trip(svc, where: str, day: str, slot: str = "matin", round_trip: bool = False, title: str | None = None,
              at: str | None = None, address: str | None = None, lat: float | None = None,
-             lon: float | None = None) -> dict:
+             lon: float | None = None, by_ai: bool = False, now: datetime | None = None) -> dict:
     """`where` : un lieu nommé (« chalet »), une adresse ou « lat,lon » ; avec `lat` et `lon`, un lieu déjà choisi sur la
-    carte, dont `where` est le nom. `day` : AAAA-MM-JJ. `at` : l'heure exacte (HH:MM), sinon celle du créneau `slot`."""
+    carte, dont `where` est le nom. `day` : AAAA-MM-JJ. `at` : l'heure exacte (HH:MM), sinon celle du créneau `slot`.
+    `by_ai` : noté par une IA reliée ; la clim ne part pas toute seule pour lui (comfort.departures)."""
     f = _trip_fields(svc, where, day, slot, at, title, address, lat, lon)
+    if svc.con.execute("SELECT 1 FROM planned_trip WHERE depart_ts=? AND abs(lat - ?) < 0.001 AND abs(lon - ?) < 0.001",
+                       (f["depart_ts"], f["lat"], f["lon"])).fetchone():
+        raise SameTrip("Ce trajet est déjà noté : même lieu, même heure.")
     # un numéro ne ressert jamais : la copie d'un trajet dans le calendrier le cite (agenda._FROM_APP)
     pid = 1 + max(int(db.get_meta(svc.con, "planned:last_id") or 0),
                   svc.con.execute("SELECT coalesce(max(id), 0) FROM planned_trip").fetchone()[0])
     svc.con.execute(
         "INSERT INTO planned_trip(id, title, place, address, lat, lon, depart_ts, round_trip, source, created_ts) "
-        "VALUES(:pid, :title, :place, :address, :lat, :lon, :depart_ts, :rt, 'semaine', :created)",
-        {**f, "pid": pid, "rt": int(round_trip), "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        "VALUES(:pid, :title, :place, :address, :lat, :lon, :depart_ts, :rt, :source, :created)",
+        {**f, "pid": pid, "source": BY_AI if by_ai else "semaine", "rt": int(round_trip), "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     db.set_meta(svc.con, "planned:last_id", str(pid))  # valide aussi l'ajout
     svc.invalidate_trips()
-    if datetime.fromisoformat(f["depart_ts"]) < datetime.now(svc.tz) + timedelta(days=ASKED_DAYS + 1):
-        mark_answered(svc)  # des vacances notées des mois à l'avance ne répondent pas à la question de cette semaine
+    now, dep = now or datetime.now(svc.tz), datetime.fromisoformat(f["depart_ts"]).astimezone(svc.tz)
+    if dep < now + timedelta(days=ASKED_DAYS + 1):
+        mark_answered(svc, now)  # des vacances notées des mois à l'avance ne répondent pas à la question de cette semaine
+    if dep.weekday() >= 4 and dep.isocalendar()[:2] == now.isocalendar()[:2]:
+        mark_answered(svc, now, "weekend")
     return dict(svc.con.execute("SELECT * FROM planned_trip WHERE id=?", (pid,)).fetchone())
 
 
@@ -289,7 +304,7 @@ def update_trip(svc, pid: int, where: str, day: str, slot: str = "matin", round_
         return None
     f = _trip_fields(svc, where, day, slot, at, title, address, lat, lon)
     svc.con.execute("UPDATE planned_trip SET title=:title, place=:place, address=:address, lat=:lat, lon=:lon, "
-                    "depart_ts=:depart_ts, round_trip=:rt, created_ts=:now WHERE id=:pid",
+                    "depart_ts=:depart_ts, round_trip=:rt, created_ts=:now, source='semaine' WHERE id=:pid",
                     {**f, "rt": int(round_trip), "pid": pid,  # noté ou changé à l'instant : pas de rappel dans la minute
                      "now": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     svc.con.commit()

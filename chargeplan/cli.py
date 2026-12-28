@@ -8,30 +8,81 @@ import getpass
 import json
 import logging
 import os
+import sqlite3
 import sys
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
+
+import yaml
 
 from .config import load_config
+from .money import eur as euros
 
 log = logging.getLogger("chargeplan")
 
 
 class _RedactQuery(logging.Filter):
-    """Journal des requêtes : la clé (`token=`, photos de la voiture) et les signatures des boutons masquées."""
+    """Journal des requêtes : le chemin seul. Après le « ? » viennent des clés, des signatures, des adresses cherchées et la
+    position ; le nom d'un lieu est masqué aussi (revue du 23/12/2026)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) >= 3 and isinstance(record.args[2], str):
-            import re
-            path = re.sub(r"((?:token|sig)=)[^&\s]+", r"\1…", record.args[2])
+            path, query = record.args[2].partition("?")[::2]
+            head, place = path.partition("/api/places/")[1:]
+            path = (head + "…" if place else path) + ("?…" if query else "")
             record.args = record.args[:2] + (path,) + record.args[3:]
         return True
 
 
 def _svc(args):
+    """Le service de la voiture demandée (`--voiture 2`), la première sinon."""
+    from .garage import CAR, Garage
     from .service import Service
-    return Service(load_config(args.config))
+    try:
+        garage = Garage(Service(load_config(args.config)))
+    except yaml.YAMLError as e:
+        raise SystemExit(f"config.yaml ne se lit pas : {' '.join(str(e).split())}") from e
+    except ZoneInfoNotFoundError as e:
+        raise SystemExit(f"timezone inconnu dans config.yaml : {e}") from e
+    except sqlite3.DatabaseError as e:
+        if "malformed" not in str(e) and "not a database" not in str(e):
+            raise
+        raise SystemExit("La base est abîmée. Restaure la dernière sauvegarde (data/backups), comme l'explique le README, "
+                         f"section Sauvegarde et restauration. ({e})") from e
+    car = garage.get(getattr(args, "voiture", None) or 1)
+    if car is None:
+        raise SystemExit(f"voiture {args.voiture} inconnue ; la liste : chargeplan voitures")
+    CAR.set(car)
+    return car
+
+
+def _voitures(args) -> None:
+    """Les voitures suivies ; en ajouter une du compte My Renault, d'un autre compte, ou une fictive ; en retirer une."""
+    svc = _svc(args)
+    g = svc.garage
+    if args.retirer:
+        if args.retirer == 1:
+            raise SystemExit("la première voiture porte les données du serveur : elle ne se retire pas")
+        print("Retirée ; ses données restent dans data/voitures/." if g.remove(args.retirer) else "Voiture inconnue.")
+    elif args.ajouter == "demo":
+        print(f"Voiture fictive ajoutée : n° {g.add({'provider': 'demo'}).car_id}.")
+    elif args.ajouter == "compte":   # une autre voiture d'un compte déjà relié : rien à saisir
+        found = asyncio.run(g.available())
+        if not found:
+            print("Toutes les voitures du compte My Renault sont déjà suivies.")
+        else:
+            for i, c in enumerate(found, 1):
+                print(f"  {i}. {c['model']}, numéro de série …{c['vin_end']}")
+            car = asyncio.run(g.add_from_account(found[_ask_number("Voiture à ajouter [1] : ", len(found))]["ref"]))
+            print(f"Voiture n° {car.car_id} ajoutée ; le premier relevé arrive dans la minute si le serveur tourne.")
+    elif args.ajouter == "autre-compte":
+        car = g.add({"provider": "renault"})
+        print(f"Voiture n° {car.car_id} créée. Relie son compte : chargeplan renault-login --voiture {car.car_id}")
+    for cid, s in g.cars.items():
+        st = s.soc_now()[1]
+        print(f"{cid}. {g.name(s)}" + (f", {st.soc:g} %" if st and st.soc is not None else ", pas encore de relevé"))
 
 
 def _ask_number(prompt: str, n: int) -> int:
@@ -46,7 +97,7 @@ def _ask_number(prompt: str, n: int) -> int:
 def check_data_dir(cfg) -> None:
     """Le dossier des données doit être accessible en écriture, sinon SQLite échoue et Docker redémarre le serveur en
     boucle sans rien dire (revue d'usage du 16/12/2026 : `./data` créé par Docker au nom de root)."""
-    d = cfg.path(cfg.raw["data_dir"])
+    d = cfg.base_dir / Path(cfg.raw["data_dir"]).expanduser()
     who = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "?"
     msg = (f"Le dossier des données ({d}) n'est pas accessible en écriture pour l'utilisateur {who}. "
            f"Sur la machine : `sudo chown -R {who} data`, ou règle PUID et PGID dans `.env`.")
@@ -90,7 +141,7 @@ def _print_station(e: dict, i: int | None = None) -> None:
     r = e["reliability"]
     head = f"{i}. " if i is not None else ""
     where = f"km {e['along_km']}" if "along_km" in e else f"{e.get('distance_km', '?')} km"
-    price = (f"{e['eur']:.2f} € ({e['eur_kwh']:.3f} €/kWh)".replace(".", ",")
+    price = (f"{euros(e['eur'])} ({euros(e['eur_kwh'], 3)}/kWh)"
              if e["eur"] is not None else "prix inconnu")
     kw = f"{e['observed_kw']} kW constatés" if e["observed_kw"] else f"{e['announced_kw']:g} kW"
     print(f"{head}{e['name']} [{e['enseigne'] or e['operator']}] {where}")
@@ -105,13 +156,21 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="chargeplan", description="Anticiper la recharge de ta voiture électrique.")
     ap.add_argument("-c", "--config", default=None, help="fichier de config (défaut : config.yaml ou $CHARGEPLAN_CONFIG)")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--voiture", type=int, default=None, help="à plusieurs voitures : son numéro (`chargeplan voitures`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("voitures", help="les voitures suivies : liste, ajouter, retirer")
+    p.add_argument("--ajouter", choices=["compte", "autre-compte", "demo"],
+                   help="compte : une autre voiture du compte My Renault déjà relié ; autre-compte : d'un autre compte ; "
+                        "demo : une voiture fictive, pour essayer")
+    p.add_argument("--retirer", type=int, metavar="N", help="ne plus suivre la voiture N (ses données restent)")
 
-    sub.add_parser("renault-login", help="connexion My Renault (code par e-mail ; le mot de passe n'est pas stocké)")
+    p = sub.add_parser("renault-login", help="connexion My Renault (code par e-mail ; le mot de passe n'est pas stocké)")
+    p.add_argument("--voiture", type=int, default=argparse.SUPPRESS, help="à plusieurs voitures : son numéro")
     p = sub.add_parser("doctor", help="vérifie tout pour de vrai : base, services, voiture, agenda, notifications")
     p.add_argument("--poll", action="store_true", help="interroge aussi la voiture (relevé réel)")
     p.add_argument("--notif", action="store_true", help="envoie une notification d'essai")
     p.add_argument("--push", action="store_true", help="pousse la pastille et les widgets vers les iPhone reliés")
+    p.add_argument("--alarme", action="store_true", help="contrôle, sans bruit, que l'alarme du soir peut être posée sur les iPhone reliés")
     p.add_argument("--trajet", action="store_true",
                    help="ouvre un trajet en direct « Essai » sur les iPhone reliés, le met à jour, puis le ferme (2 min)")
     sub.add_parser("poll", help="relève l'état de la voiture maintenant")
@@ -176,6 +235,10 @@ def main(argv=None):
     sub.add_parser("preheat", help="lance le chauffage / la clim maintenant")
     p = sub.add_parser("pair", help="relie un iPhone : affiche un QR code à usage unique (10 min)")
     p.add_argument("--server", help="adresse du serveur vue par l'iPhone (par défaut api.public_url)")
+    p.add_argument("--ia", action="store_true", help="relie une IA (MCP) : affiche un lien pour `chargeplan mcp --relier`")
+    p = sub.add_parser("mcp", help="serveur MCP : une IA de cet ordinateur lit la voiture, les trajets et les bornes")
+    p.add_argument("--relier", metavar="LIEN", help="relie cet ordinateur avec le lien de Plus, Appareils, « Relier une IA »")
+    p.add_argument("--nom", help="le nom montré dans Appareils (par défaut « IA sur » et le nom de cet ordinateur)")
     sub.add_parser("devices", help="les appareils reliés")
     p = sub.add_parser("device-key", help="crée la clé d'un appareil sans appareil photo (l'appli de la voiture)")
     p.add_argument("name", help="son nom, ex. « Voiture »")
@@ -211,7 +274,9 @@ def main(argv=None):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").addFilter(_RedactQuery())
 
-    if args.cmd == "renault-login":
+    if args.cmd == "voitures":
+        _voitures(args)
+    elif args.cmd == "renault-login":
         svc = _svc(args)
         prov = svc.provider()
         if not hasattr(prov, "login"):
@@ -225,7 +290,7 @@ def main(argv=None):
             return emails[_ask_number("Adresse qui doit recevoir le code [1] : ", len(emails))].id
 
         def choose_car(cars):
-            # une voiture par serveur : pour deux voitures, deux dossiers et deux ports
+            # une seule ici ; les autres du même compte s'ajoutent ensuite sans se reconnecter (`chargeplan voitures`)
             print("Plusieurs voitures sur ce compte My Renault (celles qu'Électron libre connaît en premier) :")
             for i, c in enumerate(cars, 1):
                 vin = c.get("vin") or ""
@@ -261,6 +326,10 @@ def main(argv=None):
     elif args.cmd == "doctor":
         from . import doctor
         marks = {"ok": "✔", "attention": "!", "erreur": "✘"}
+        if args.alarme:
+            from . import push
+            print("accepté par Apple" if push.alarm_test(_svc(args), quiet=True) else "aucun iPhone n'a accepté le message")
+            return 0
         if args.trajet:
             from . import push
             asyncio.run(push.trip_test(_svc(args)))
@@ -390,10 +459,35 @@ def main(argv=None):
         if not server:
             print("Indique l'adresse du serveur vue par l'iPhone : chargeplan pair --server https://...")
             return
-        code, expires = devices.new_pairing(svc.con)
+        code, expires = devices.new_pairing(svc.con, role=devices.ASSISTANT if args.ia else None)
+        if args.ia:
+            print(f"Sur l'ordinateur où tourne ton IA, avant {expires.astimezone():%H:%M} :\n\n"
+                  f"  chargeplan mcp --relier \"{devices.assistant_url(server, code)}\"\n\n"
+                  "Cette clé lit et note, elle ne commande jamais la voiture ; elle se retire dans Plus, Appareils.")
+            return
         url = devices.pair_url(server, code)
         devices.qr_terminal(url)
         print(f"Vise ce code avec l'appareil photo de l'iPhone (valable jusqu'à {expires.astimezone():%H:%M}).")
+    elif args.cmd == "mcp":
+        try:
+            from . import mcp_server
+            import mcp  # noqa: F401
+        except ImportError as e:
+            raise SystemExit("il manque le kit MCP : pip install \"chargeplan[mcp]\"") from e
+        if not args.relier:
+            return mcp_server.run()
+        import platform
+        import shlex
+        try:
+            mcp_server.link(args.relier, args.nom or f"IA sur {platform.node().removesuffix('.local') or 'un ordinateur'}")
+        except mcp_server.LinkError as e:
+            raise SystemExit(str(e)) from e
+        here = Path(sys.argv[0]).absolute()   # ce programme-ci : un autre `chargeplan` du PATH peut être sans le kit MCP
+        me = str(here if here.stem == "chargeplan" and here.is_file() else Path(sys.executable).with_name("chargeplan"))
+        print("Relié. Il reste à le déclarer à ton IA. Claude Code :\n\n"
+              f"  claude mcp add --transport stdio --scope user electron-libre -- {shlex.quote(me)} mcp\n\n"
+              "Claude sur ordinateur : Réglages, Développeur, Modifier la configuration, et y mettre :\n\n"
+              + json.dumps({"mcpServers": {"electron-libre": {"command": me, "args": ["mcp"]}}}, indent=2))
     elif args.cmd == "devices":
         from . import devices
         for d in devices.listing(_svc(args).con):
@@ -426,8 +520,7 @@ def main(argv=None):
                   if devices.welcome_used(svc.con) else f"ouvert {m} minutes après chaque démarrage, tant que "
                   "personne ne s'est relié")
     elif args.cmd == "unpair":
-        from . import devices
-        print("retiré" if devices.revoke(_svc(args).con, args.id) else "inconnu ou déjà retiré")
+        print("retiré" if _svc(args).garage.revoke_device(args.id) else "inconnu ou déjà retiré")
     elif args.cmd == "preheat":
         from . import comfort
         print(asyncio.run(comfort.start_now(_svc(args))))

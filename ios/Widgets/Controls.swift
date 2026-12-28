@@ -7,23 +7,24 @@ import WidgetKit
 
 struct BatteryControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "controle.batterie", provider: BatteryValue()) { soc in
-            ControlWidgetButton(action: OpenCarIntent()) {
-                Label(soc >= 0 ? "\(soc) %" : "Batterie", systemImage: "bolt.car")
-            }
+        StaticControlConfiguration(kind: "controle.batterie", provider: BatteryValue()) { text in
+            ControlWidgetButton(action: OpenCarIntent()) { Label(text, systemImage: "bolt.car") }
         }
         .displayName("Batterie de la voiture")
         .description("Le % de la voiture ; un toucher ouvre l'appli.")
     }
 }
 
-/// Le % affiché sur la commande : celui du serveur, sinon le dernier reçu.
+/// Le % affiché sur la commande : celui du serveur, sinon le dernier reçu, avec son heure.
 struct BatteryValue: ControlValueProvider {
-    var previewValue: Int { 62 }
+    var previewValue: String { "62 %" }
 
-    func currentValue() async throws -> Int {
-        let g = (try? await API().glance()) ?? Server.cached
-        return g?.car.soc.map { Int($0.rounded()) } ?? -1
+    func currentValue() async throws -> String {
+        var g = Server.fresh, late = false
+        if g == nil { g = try? await API().glance() }
+        if g == nil { g = Server.cached; late = true }
+        guard let g, let soc = g.car.soc else { return "Batterie" }
+        return "\(Fmt.num(soc)) %" + (late ? ", \(Fmt.since(g.measured ?? Fmt.date(g.updated_at)))" : "")
     }
 }
 

@@ -13,6 +13,8 @@ services:
       # Cette machine seulement : on y accède par Tailscale (`tailscale serve --bg 8080`, voir le README) ou par un
       # proxy HTTPS. Pour l'ouvrir au réseau de la maison sans Tailscale : "8080:8080".
       - "127.0.0.1:8080:8080"
+    # le journal de Docker n'a pas de limite par défaut : 30 Mo au plus
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes:

@@ -92,6 +92,7 @@ def test_lieu_devine_du_calendrier(svc, client, monkeypatch):  # noqa: F811
     ev = agenda.AgendaTrip(uid="e1:0", base_uid="e1", title="Chez Camille", location="Chez Camille", start=start,
                            end=start + timedelta(hours=2), has_location=False)
     monkeypatch.setattr(agenda, "upcoming_trips", lambda *a, **k: [ev])
+    monkeypatch.setattr(agenda, "noted_copies", lambda *a: set())
     t = client.get("/api/v1/trips").json()["trips"][0]
     assert t["needs_place"] and t["uid"] == ev.base_uid and t["guess"] == "Chez Camille" and t["id"] is None
     r = client.post("/api/v1/agenda/place", json={"uid": t["uid"], "where": "46.054,2.120", "address": "2 rue Haute, Les Granges"})
@@ -153,9 +154,12 @@ def test_rappel_de_debranchement_depuis_l_appli(svc, client):  # noqa: F811
     svc.con.commit()
     c = client.get("/api/v1/glance").json()["charge"]
     assert c["id"] == cur.lastrowid and c["remind_at"] is None
-    assert client.post(f"/api/v1/session/remind?sid={c['id']}&minutes=30").json()["remind"] == "time"
+    r = client.post(f"/api/v1/session/remind?sid={c['id']}&minutes=30").json()
+    assert r["remind"] == "time"
     c = client.get("/api/v1/glance").json()["charge"]
     assert c["remind"] == "time" and datetime.fromisoformat(c["remind_at"]) > now
+    # la même heure des deux côtés, à la seconde : coupée à la minute, l'iPhone y voyait deux alarmes et sonnait deux fois (24/12/2026)
+    assert datetime.fromisoformat(r["at"]) == datetime.fromisoformat(c["alarms"][0]["at"])
     client.post(f"/api/v1/session/remind?sid={c['id']}&off=1")
     c = client.get("/api/v1/glance").json()["charge"]
     assert c["remind"] == "off" and c["remind_at"] is None
@@ -236,14 +240,14 @@ def test_ma_borne_saute_celle_que_tu_as_dite_en_panne(svc):  # noqa: F811
     con.commit()
     favorites.set_rank(con, "FRFAV1", 1)
     favorites.set_rank(con, "FRFAV2", 2)
-    assert api_v1._favorite(svc, 46.611, 1.700).id_station == "FRFAV1"
+    assert api_v1._favorite(favorites.items(svc, 46.611, 1.700)).id_station == "FRFAV1"
     ts = datetime.now(timezone.utc).isoformat()
     con.execute("INSERT INTO checkin(id_station, ts, status) VALUES('FRFAV1', ?, 'ko')", (ts,))
     con.commit()
-    assert api_v1._favorite(svc, 46.611, 1.700).id_station == "FRFAV2"
+    assert api_v1._favorite(favorites.items(svc, 46.611, 1.700)).id_station == "FRFAV2"
     con.execute("INSERT INTO checkin(id_station, ts, status) VALUES('FRFAV2', ?, 'absent')", (ts,))
     con.commit()
-    assert api_v1._favorite(svc, 46.611, 1.700) is None
+    assert api_v1._favorite(favorites.items(svc, 46.611, 1.700)) is None
 
 
 # ---------------------------------------------------------------- un an d'avance, et la copie dans le calendrier

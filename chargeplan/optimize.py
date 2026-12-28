@@ -15,7 +15,10 @@ import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from .pricing import SimplePrice, Tariff, estimate_cost, rates_at
+from .energy import heure
+from .money import eur as euros
+from .money import fine
+from .pricing import SimplePrice, Tariff, estimate_cost, later, rates_at
 from .profiles import VehicleProfile
 
 
@@ -63,14 +66,6 @@ def _ceil5(x: float) -> int:
     return int(min(100, math.ceil(x / 5.0) * 5))
 
 
-def _hm(d: datetime) -> str:
-    return d.strftime("%H:%M")
-
-
-def _fmt(x: float, d: int = 2) -> str:
-    return f"{x:.{d}f}".replace(".", ",")
-
-
 def _timeline(profile: VehicleProfile, soc_now: float, charger_kw: float, dc: bool):
     """Minutes cumulées pour atteindre chaque % (pas de 1 %), et tranches détaillées."""
     slices = profile.simulate_charge(soc_now, 100, charger_kw, dc, step_pct=1.0)
@@ -78,16 +73,19 @@ def _timeline(profile: VehicleProfile, soc_now: float, charger_kw: float, dc: bo
     t = 0.0
     soc = soc_now
     for m, _, _ in slices:
+        end = min(100.0, soc + 1.0)
+        # un départ à 57,5 % : chaque % entier tombe au milieu d'une tranche (arrondir en sautait un sur deux)
+        for n in range(math.floor(soc) + 1, math.floor(end) + 1):
+            minutes_at[n] = t + m * (n - soc) / (end - soc)
         t += m
-        soc = min(100.0, soc + 1.0)
-        minutes_at[int(round(soc))] = t
+        soc = end
     return slices, minutes_at
 
 
-def _marginal(profile, slices, soc_now, start, tariff: Tariff | None, simple: SimplePrice | None):
+def _marginal(profile, slices, soc_now, start, tariff: Tariff | None, simple: SimplePrice | None, plugged: float = 0.0):
     """Prix marginal (EUR/kWh) de chaque tranche de 5 %, au moment où elle serait chargée."""
     out = []
-    t = 0.0
+    t = done = 0.0
     soc = soc_now
     i = 0
     while i < len(slices):
@@ -95,9 +93,9 @@ def _marginal(profile, slices, soc_now, start, tariff: Tariff | None, simple: Si
         mins = sum(c[0] for c in chunk)
         kwh = sum(c[1] for c in chunk)
         p = kwh / (mins / 60) if mins else 0
-        mid = start + timedelta(minutes=t + mins / 2)
+        mid = later(start, t + mins / 2)
         if tariff is not None:
-            r = rates_at(tariff, mid, t + mins / 2, 0, p)
+            r = rates_at(tariff, mid, plugged + t + mins / 2, max(1.0, done), p)
             cost = r["eur_kwh"] * kwh + r["eur_h_charging"] * mins / 60
         elif simple is not None and simple.known:
             cost = (simple.energy_eur_kwh or 0) * kwh + (simple.time_eur_min or 0) * mins
@@ -106,36 +104,40 @@ def _marginal(profile, slices, soc_now, start, tariff: Tariff | None, simple: Si
         if kwh > 0 and cost is not None:
             out.append((int(round(soc)), cost / kwh))
         t += mins
+        done += kwh
         soc += len(chunk)
         i += 5
     return out
 
 
-def _deadline(tariff: Tariff | None, start: datetime, eta_target: datetime, horizon_h: float = 24):
-    """Premier instant où rester branché devient plus cher qu'au début de la session."""
+def _deadline(tariff: Tariff | None, start: datetime, eta_target: datetime, horizon_h: float = 24, plugged: float = 0.0):
+    """Premier instant où rester branché devient plus cher que maintenant. `plugged` : minutes déjà branchées ; sans
+    elles, un surcoût « après 45 min » reculait à chaque relevé (revue du 23/12/2026)."""
     if tariff is None:
         return None, None
-    base = rates_at(tariff, start, 0)
+    base = rates_at(tariff, start, plugged)
     t = start
     step = timedelta(minutes=5)
     end = start + timedelta(hours=horizon_h)
     while t < end:
-        elapsed = (t - start).total_seconds() / 60
-        r = rates_at(tariff, t, elapsed)
+        elapsed = plugged + (t - start).total_seconds() / 60
+        r = rates_at(tariff, t, elapsed, idle_min=(t - eta_target).total_seconds() / 60)
         charging = t < eta_target
         if charging:
             if r["eur_h_charging"] > base["eur_h_charging"] + 1e-6:
-                return t, f"à {_hm(t)}, le temps branché passe à {_fmt(r['eur_h_charging'] / 60, 3)} €/min"
+                return t, f"à {heure(t)}, le temps branché passe à {fine(r['eur_h_charging'] / 60)}/min"
             if r["eur_kwh"] > base["eur_kwh"] + 1e-6:
-                return t, f"à {_hm(t)}, le kWh passe à {_fmt(r['eur_kwh'], 3)} €"
+                return t, f"à {heure(t)}, le kWh passe à {fine(r['eur_kwh'])}"
         else:
             if r["eur_h_idle"] > 0:
-                return t, (f"charge finie, l'occupation coûte {_fmt(r['eur_h_idle'] / 60, 2)} €/min"
-                           + (f" dès {_hm(t)}" if t > eta_target + step else ""))
+                return t, (f"charge finie, l'occupation coûte {fine(r['eur_h_idle'] / 60)}/min"
+                           + (f" dès {heure(t)}" if t > eta_target + step else ""))
             if r["eur_h_charging"] > base["eur_h_charging"] + 1e-6:
                 # beaucoup de bornes facturent le temps branché même charge finie
-                return t, f"à {_hm(t)}, le temps branché passe à {_fmt(r['eur_h_charging'] / 60, 3)} €/min"
-        t += step
+                return t, f"à {heure(t)}, le temps branché passe à {fine(r['eur_h_charging'] / 60)}/min"
+        # pile sur l'heure ronde : un branchement une minute après l'heure ronde donnait une limite une minute trop tard, une fois le tarif changé
+        t = (t + step).replace(second=0, microsecond=0)
+        t -= timedelta(minutes=t.minute % 5)
     return None, None
 
 
@@ -161,10 +163,12 @@ def billed_by_time(tariff: Tariff | None, at: datetime) -> bool:
 
 def advise(profile: VehicleProfile, charger_kw: float, dc: bool, soc_now: float, now: datetime,
            tariff: Tariff | None = None, simple: SimplePrice | None = None, need: Need | None = None,
-           policy: Policy | None = None, car_limit: int | None = None) -> ChargeAdvice:
+           policy: Policy | None = None, car_limit: int | None = None,
+           plugged_since: datetime | None = None) -> ChargeAdvice:
     policy = policy or Policy()
+    plugged = max(0.0, (now - plugged_since).total_seconds() / 60) if plugged_since else 0.0
     slices, minutes_at = _timeline(profile, soc_now, charger_kw, dc)
-    marginal = _marginal(profile, slices, soc_now, now, tariff, simple)
+    marginal = _marginal(profile, slices, soc_now, now, tariff, simple, plugged)
 
     # 1-2) objectif de base et besoin
     base = policy.dc_target_pct if dc else policy.daily_target_pct
@@ -199,54 +203,63 @@ def advise(profile: VehicleProfile, charger_kw: float, dc: bool, soc_now: float,
             else:
                 target = capped
                 reason = (f"facturé à la minute : jusqu'à {target} %, au-delà le kWh coûterait "
-                          f"{_fmt(eur)} €" if by_minute else
-                          f"au-delà de {target} %, chaque kWh te coûterait {_fmt(eur)} € "
-                          f"(seuil {_fmt(policy.max_marginal_eur_kwh)} €)")
+                          f"{euros(eur)}" if by_minute else
+                          f"au-delà de {target} %, chaque kWh te coûterait {euros(eur)} "
+                          f"(seuil {euros(policy.max_marginal_eur_kwh)})")
             break
 
+    if target <= soc_now and car_limit and car_limit > soc_now + 0.5:
+        # branchée déjà au-dessus de l'objectif : la voiture, elle, ira jusqu'à sa limite (revue du 23/12/2026)
+        target, reason = int(min(car_limit, 100)), LIMIT_WHY
     if target <= soc_now:
         adv = ChargeAdvice(soc_now, int(round(soc_now)), "objectif déjà atteint", charger_kw, dc, now, None,
                            marginal=marginal)
-        adv.unplug_by, adv.unplug_reason = _deadline(tariff, now, now)
+        adv.unplug_by, adv.unplug_reason = _deadline(tariff, now, now, plugged=plugged)
         return adv
 
     m_t = minutes_at.get(target)
-    eta_target = now + timedelta(minutes=m_t) if m_t is not None else None
-    eta_full = now + timedelta(minutes=minutes_at[100]) if 100 in minutes_at else None
+    eta_target = later(now, m_t) if m_t is not None else None
+    eta_full = later(now, minutes_at[100]) if 100 in minutes_at else None
     adv = ChargeAdvice(soc_now, target, reason, charger_kw, dc, eta_target, eta_full, marginal=marginal)
 
     sl_target = profile.simulate_charge(soc_now, target, charger_kw, dc)
-    cost = estimate_cost(sl_target, now, simple, tariff, "manuel" if tariff else "irve_v3")
+    cost = estimate_cost(sl_target, now, simple, tariff, "manuel" if tariff else "irve_v3", elapsed=plugged)
     adv.cost_to_target, adv.eur_kwh_to_target = cost.total_eur, cost.eur_per_kwh
     if expensive_now is not None:
-        adv.warnings.append(f"cher en ce moment : {_fmt(cost.eur_per_kwh or expensive_now)} € le kWh pour ta voiture")
-        later = cheaper_later(sl_target, now, simple, tariff, cost.eur_per_kwh or expensive_now)
-        if later:
-            adv.warnings.append(f"la même charge à partir de {_hm(later[0])} : environ {_fmt(later[1])} € le kWh")
+        adv.warnings.append(f"cher en ce moment : {euros(cost.eur_per_kwh or expensive_now)} le kWh pour ta voiture")
+        cheaper = cheaper_later(sl_target, now, simple, tariff, cost.eur_per_kwh or expensive_now)
+        if cheaper:
+            adv.warnings.append(f"la même charge à partir de {heure(cheaper[0])} : environ {euros(cheaper[1])} le kWh")
 
     # 4) heure limite de débranchement
     if eta_target:
-        adv.unplug_by, adv.unplug_reason = _deadline(tariff, now, eta_target)
+        adv.unplug_by, adv.unplug_reason = _deadline(tariff, now, eta_target, plugged=plugged)
         if adv.unplug_by and adv.unplug_by < eta_target:
-            reach = max(s for s, m in minutes_at.items() if now + timedelta(minutes=m) <= adv.unplug_by) \
-                if any(now + timedelta(minutes=m) <= adv.unplug_by for m in minutes_at.values()) else soc_now
+            reach = max(s for s, m in minutes_at.items() if later(now, m) <= adv.unplug_by) \
+                if any(later(now, m) <= adv.unplug_by for m in minutes_at.values()) else soc_now
             adv.soc_at_deadline = reach
-            adv.warnings.append(f"tu n'atteindras que {reach:.0f} % avant {_hm(adv.unplug_by)}")
+            adv.warnings.append(f"tu n'atteindras que {reach:.0f} % avant {heure(adv.unplug_by)}")
     if by_minute and car_limit and car_limit < target and car_limit > soc_now:
         m_l = minutes_at.get(int(car_limit))
         if m_l is not None:
-            stop = now + timedelta(minutes=m_l)
-            adv.warnings.append(f"ta voiture coupera à {car_limit} % (sa limite) vers {_hm(stop)}, et tu paieras "
+            stop = later(now, m_l)
+            adv.warnings.append(f"ta voiture coupera à {car_limit} % (sa limite) vers {heure(stop)}, et tu paieras "
                                 f"ensuite la minute sans charger : remonte la limite si tu ne reviens pas d'ici là")
             if adv.unplug_by is None or stop < adv.unplug_by:
                 adv.unplug_by = stop
                 adv.unplug_reason = f"ta voiture s'arrête à {car_limit} %, l'attente se paie à la minute"
+    elif car_limit and need and car_limit < min(100.0, need_soc) - 0.5:
+        adv.warnings.append(f"ta voiture s'arrêtera à {car_limit} % (sa limite), et il te faut {min(100.0, need_soc):.0f} % "
+                            f"({need.why or 'prochain trajet'}) : remonte la limite")
     if need and need.by and eta_target and eta_target > need.by:
-        reach = max((s for s, m in minutes_at.items() if now + timedelta(minutes=m) <= need.by), default=soc_now)
-        adv.warnings.append(f"objectif atteint après ton départ ({_hm(need.by)}) : tu partiras vers {reach:.0f} %")
+        reach = max((s for s, m in minutes_at.items() if later(now, m) <= need.by), default=soc_now)
+        adv.warnings.append(f"objectif atteint après ton départ ({heure(need.by)}) : tu partiras vers {reach:.0f} %")
     if charger_kw <= 0:
         adv.warnings.append("puissance de la borne inconnue")
     return adv
+
+
+LIMIT_WHY = "ta limite de charge"
 
 
 def cheaper_later(slices, now: datetime, simple, tariff, current: float, hours: float = 14,
@@ -272,12 +285,12 @@ def cheaper_later(slices, now: datetime, simple, tariff, current: float, hours: 
 
 def summary_fr(adv: ChargeAdvice, station_name: str | None = None) -> tuple[str, str]:
     title = f"En charge à {station_name}" if station_name else "Charge démarrée"
-    lines = [f"{adv.soc_now:.0f} % → objectif {adv.target_soc} %"
-             + (f" vers {_hm(adv.eta_target)}" if adv.eta_target else "") + f" ({adv.target_reason})."]
+    lines = [f"{adv.soc_now:.0f} %, objectif {adv.target_soc} %"
+             + (f" vers {heure(adv.eta_target)}" if adv.eta_target else "") + f" ({adv.target_reason})."]
     if adv.cost_to_target is not None:
-        lines.append(f"≈ {_fmt(adv.cost_to_target)} € ({_fmt(adv.eur_kwh_to_target or 0, 3)} €/kWh).")
+        lines.append(f"Environ {euros(adv.cost_to_target)}, soit {euros(adv.eur_kwh_to_target or 0)} le kWh.")
     if adv.unplug_by:
-        lines.append(f"Débranche avant {_hm(adv.unplug_by)} : {adv.unplug_reason}.")
+        lines.append(f"À débrancher avant {heure(adv.unplug_by)} : {adv.unplug_reason}.")
     for w in adv.warnings:
-        lines.append(f"⚠ {w}.")
+        lines.append(f"Attention : {w}.")
     return title, "\n".join(lines)

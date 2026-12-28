@@ -10,17 +10,15 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Électron libre">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/static/app/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/static/app/icon.svg">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"
-      integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous" referrerpolicy="no-referrer">
+<link rel="icon" href="/static/app/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/app/icon-180.png">
 <link rel="stylesheet" href="/static/app/app.css">
 <title>Électron libre</title>
 </head>
 <body>
 <main id="view" tabindex="-1"></main>
 
-<button class="acc" id="acc" hidden aria-label="Charge en cours, ouvrir le détail"></button>
+<button class="acc" id="acc" hidden></button>
 
 <nav class="tabs" aria-label="Sections">
   <span class="hilite" aria-hidden="true"></span>
@@ -34,12 +32,11 @@
 <div class="scrim" id="scrim" hidden></div>
 <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1" hidden>
   <div class="grab" aria-hidden="true"></div>
+  <button class="sheet-x" id="sheetX" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
   <div id="sheetBody"></div>
 </section>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer
-        integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script src="/static/app/app.js" type="module"></script>
 </body>
 </html>

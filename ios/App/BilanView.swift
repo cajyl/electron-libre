@@ -7,18 +7,27 @@ struct BilanView: View {
     @State private var error: String?
     @State private var all = false
     @State private var editing: ChargeItem?
+    @State private var exporting: Export?
+    @State private var file: SharedFile?
+    @State private var failed: String?
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         NavigationStack {
             // une liste groupée d'iOS : le chiffre du mois en tête, posé sur le fond, puis une section par sujet
             List {
                 if let d = store.months[month] {
-                    Section {
-                        hero(d)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 4))
+                    // seulement ce qu'on sait : un mois vide montrait « 0 kWh » et trois points d'interrogation (24/12/2026)
+                    if d.charges_count > 0 || d.eur != nil {
+                        Section {
+                            hero(d)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 26, trailing: 4))  // l'arrondi de la ligne rognait le texte
+                        }
                     }
-                    Section { stats(d).listRowInsets(EdgeInsets()) }
+                    let known = Self.stats(d)
+                    if !known.isEmpty { Section { stats(known).listRowInsets(EdgeInsets()) } }
+                    if let f = d.fuel { fuel(f) }
                     charges(d)
                     if !d.by_temperature.isEmpty { temps(d) }
                     if !d.good.isEmpty {
@@ -43,6 +52,7 @@ struct BilanView: View {
                             }
                         }
                     }
+                    exports
                 } else if let error {
                     Section { Notice(text: error) }
                 } else {
@@ -55,13 +65,16 @@ struct BilanView: View {
                 if let m { month = m; store.showMonth = nil }
             }
             .sheet(item: $editing) { c in ChargeDetail(c: c) { await load() } }
+            .sheet(item: $file, onDismiss: Export.clean) { f in ShareSheet(url: f.url) { file = nil }.presentationDetents([.medium, .large]).ignoresSafeArea() }
             .task(id: "\(month)|\(store.epoch)") { all = false; await load() }
             .onChange(of: month) { _, m in  // le mois suivant ou précédent se prépare pendant qu'on lit celui-ci
                 Task { try? await store.loadMonth(Self.shift(m, -1)) }
             }
             // le mois en titre, comme le Calendrier d'iOS ; les flèches dans la barre, en verre (iOS 26)
             .navigationTitle(Self.title(month))
+            .navigationSubtitle(store.subtitle)
             .toolbar {
+                CarMenuItem(store: store)
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { month = Self.shift(month, -1) } label: { Image(systemName: "chevron.left") }
                         .accessibilityLabel("Mois précédent")
@@ -76,8 +89,11 @@ struct BilanView: View {
     private func hero(_ d: Month) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let e = d.eur {
-                DisplayNumber(value: Fmt.num(e), unit: "€")
+                DisplayNumber(value: Fmt.num(Prices.shown(e)), unit: Prices.unit)
                 Text(heroLine(d)).font(.subheadline).foregroundStyle(Look.text2)
+                if Prices.ht {   // pour la déclaration : le TTC des factures et la TVA qu'il contient
+                    Text("\(Fmt.num(e, 2)) € TTC, dont \(Fmt.num(e - Prices.shown(e), 2)) € de TVA").font(.subheadline).foregroundStyle(Look.text2)
+                }
             } else {
                 DisplayNumber(value: Fmt.num(d.kwh), unit: "kWh")
                 Text("rechargés, \(d.charges_count) charge\(d.charges_count > 1 ? "s" : "") dont \(d.fast_count) rapide\(d.fast_count > 1 ? "s" : "")")
@@ -93,16 +109,71 @@ struct BilanView: View {
         return s
     }
 
-    private func stats(_ d: Month) -> some View {
+    @ScaledMetric(relativeTo: .subheadline) private var labels: CGFloat = 86
+
+    private struct Stat: Identifiable { let value: String; let label: String; let icon: String; var id: String { label } }
+
+    /// Les mesures du mois que le serveur connaît, dans l'ordre.
+    private static func stats(_ d: Month) -> [Stat] {
+        [d.km.map { Stat(value: Fmt.num($0), label: "km relevés", icon: "road.lanes") },
+         d.kwh_100.map { Stat(value: Fmt.num($0, 1), label: "kWh/100 km", icon: "bolt") },
+         d.eur_100km.map { Stat(value: Fmt.eur($0), label: "aux 100 km", icon: "eurosign") }].compactMap { $0 }
+    }
+
+    private func stats(_ known: [Stat]) -> some View {
         // les mêmes cases que les mesures de l'onglet Voiture : centrées, avec leur pictogramme
-        HStack(spacing: 0) {
-            StatCell(value: d.km.map { Fmt.num($0) } ?? "?", label: "km relevés", icon: "road.lanes")
-            Divider().overlay(Look.hairline)
-            StatCell(value: d.kwh_100.map { Fmt.num($0, 1) } ?? "?", label: "kWh/100 km", icon: "bolt")
-            Divider().overlay(Look.hairline)
-            StatCell(value: d.eur.map { "\(Fmt.num($0)) €" } ?? "?", label: "coût connu", icon: "eurosign")
+        // en très gros caractères, l'une sous l'autre : à trois, leurs mots étaient coupés
+        let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return line {
+            ForEach(known) { s in
+                if s.id != known.first?.id { Divider().overlay(Look.hairline) }
+                StatCell(value: s.value, label: s.label, icon: s.icon)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Les mêmes kilomètres avec une voiture à essence : le calcul du serveur, puis l'écart.
+    private func fuel(_ f: Month.Fuel) -> some View {
+        Section {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(f.text.unbreakable).font(.subheadline).foregroundStyle(Look.text2)
+                    if let mine = f.mine { Text(mine.unbreakable).font(.body) }
+                }
+            } icon: {
+                Image(systemName: "fuelpump").foregroundStyle(.white)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var exports: some View {
+        Section {
+            ForEach(Export.allCases) { e in
+                Button { share(e) } label: {
+                    HStack {
+                        Label { Text(e.title).foregroundStyle(.white) } icon: { Image(systemName: "square.and.arrow.up").foregroundStyle(.white) }
+                        Spacer()
+                        if exporting == e { ProgressView() }
+                    }
+                }
+                .disabled(exporting != nil)
+                .accessibilityLabel("Exporter les \(e.rawValue)")
+            }
+        } header: { Text("Exporter") } footer: {
+            // un pied de section n'a pas de couleur d'erreur à lui : l'échec y remplace l'explication
+            Text(failed ?? "Un fichier CSV, pour Numbers ou Excel, avec tout ce que ton serveur a gardé. Les montants sont TTC.")
+        }
+    }
+
+    private func share(_ e: Export) {
+        exporting = e
+        failed = nil
+        Task {
+            defer { exporting = nil }
+            do { file = SharedFile(url: try await API().export(e)) } catch { failed = error.shown }
+        }
     }
 
     private func charges(_ d: Month) -> some View {
@@ -128,7 +199,7 @@ struct BilanView: View {
         return Section {
             ForEach(d.by_temperature, id: \.label) { b in
                 HStack(spacing: 12) {
-                    Text(b.label).font(.subheadline).foregroundStyle(.secondary).frame(width: 86, alignment: .leading)
+                    Text(b.label).font(.subheadline).foregroundStyle(.secondary).frame(width: labels, alignment: .leading)
                     GeometryReader { g in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Look.track)
@@ -136,8 +207,9 @@ struct BilanView: View {
                         }
                     }
                     .frame(height: 6)
-                    Text(Fmt.num(b.kwh_100, 1)).font(.subheadline).monospacedDigit().frame(width: 44, alignment: .trailing)
+                    Text(Fmt.num(b.kwh_100, 1)).font(.subheadline).monospacedDigit().frame(minWidth: 44, alignment: .trailing).fixedSize()
                 }
+                .accessibilityElement(children: .combine)
             }
         } header: {
             SectionHeader("Conso selon la température", trailing: "kWh/100 km")
@@ -146,7 +218,7 @@ struct BilanView: View {
 
     private func load() async {
         // le mois en cours est déjà chargé à l'ouverture de l'appli (prefetch) : affiché aussitôt, rafraîchi ici
-        do { try await store.loadMonth(month); error = nil } catch { if store.months[month] == nil { self.error = error.localizedDescription } }
+        do { try await store.loadMonth(month); error = nil } catch { if store.months[month] == nil { self.error = error.shown } }
     }
 
     // ---- les mois
@@ -169,6 +241,20 @@ struct BilanView: View {
     static func title(_ m: String) -> String { monthName(m).capitalizedFirst + " " + String(m.prefix(4)) }
 }
 
+private struct SharedFile: Identifiable { let url: URL; var id: URL { url } }
+
+/// La feuille de partage d'iOS : elle dit quand elle a fini, pour effacer le fichier derrière elle (`ShareLink` ne le dit pas).
+private struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let done: () -> Void
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let c = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        c.completionWithItemsHandler = { activity, finished, _, _ in if finished || activity == nil { done() } }
+        return c
+    }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
+}
+
 private struct ChargeRow: View {
     let c: ChargeItem
     var body: some View {
@@ -176,7 +262,7 @@ private struct ChargeRow: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(Fmt.short(c.start)).font(.body)
-                    Text(c.station ?? "Borne inconnue").font(.subheadline).foregroundStyle(Look.text2).lineLimit(1)
+                    Text(c.station.map { $0 == "borne inconnue" ? "Borne inconnue" : $0 } ?? "Borne inconnue").font(.subheadline).foregroundStyle(Look.text2).lineLimit(1)
                     Text("\(Fmt.num(c.soc_start)) → \(Fmt.num(c.soc_end)) %" + (c.minutes.map { ", \(Dur.text($0))" } ?? ""))
                         .font(.subheadline).foregroundStyle(Look.text2)
                 }
@@ -230,7 +316,7 @@ private struct ChargeDetail: View {
                     LabeledContent("Énergie", value: "\(Fmt.num(c.kwh, 1)) kWh")
                     if let m = c.minutes { LabeledContent("Durée", value: Dur.text(m)) }
                     if let p = c.avg_kw { LabeledContent("Puissance moyenne", value: "\(Fmt.num(p, 1)) kW") }
-                    if let e = c.est_eur { LabeledContent("Coût estimé", value: "≈ \(Fmt.eur(e))") }
+                    if let e = c.est_eur { LabeledContent("Coût estimé", value: "≈ \(Fmt.eur(e))" + (Prices.ht ? " (\(Fmt.num(e, 2)) € TTC)" : "")) }
                 }
                 Section {
                     Picker("C'était où ?", selection: $place) {
@@ -238,7 +324,7 @@ private struct ChargeDetail: View {
                         ForEach(options, id: \.0) { o in Text(o.1).tag(o.0) }
                     }
                     .pickerStyle(.navigationLink)
-                    AmountRow(title: "Prix payé", unit: "€", hint: c.est_eur.map { Fmt.num($0, 2) } ?? "0,00", text: $paid)
+                    AmountRow(title: "Prix payé", unit: Prices.typed, hint: c.est_eur.map { Fmt.num($0, 2) } ?? "0,00", text: $paid)
                 } footer: {
                     Text("Le prix payé, d'après ta facture, remplace l'estimation. Une borne absente de la liste : mets-la d'abord en favorite depuis sa fiche.")
                 }
@@ -275,7 +361,7 @@ private struct ChargeDetail: View {
                                      paid: priced ? Amount.parse(paid) : nil, clearPaid: priced && paid.isEmpty)
             await changed()
             dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 }
 

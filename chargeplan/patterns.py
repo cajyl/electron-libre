@@ -1,8 +1,7 @@
-"""Habitudes tirées de l'historique : lieux fréquents, jours habituels, kilomètres quotidiens.
+"""Habitudes tirées de l'historique : lieux fréquents, jours habituels.
 
 Rien n'est inventé : tout vient des relevés de la voiture (GPS, compteur) et des trajets
-que tu as déclarés. Sert à pré-remplir la question de la semaine et à estimer le besoin
-« de base » des jours sans trajet prévu.
+que tu as déclarés. Sert à pré-remplir la question de la semaine.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .chargers import haversine_km
+from .vehicle import BY_HAND
 
 DAYS_FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
@@ -41,8 +41,8 @@ class Stay:
 def stays(con, home: tuple[float, float] | None, days: int = 120, min_minutes: int = 45,
           min_km_from_home: float = 5) -> list[Stay]:
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    rows = con.execute("SELECT ts, lat, lon FROM vehicle_state WHERE ts >= ? AND lat IS NOT NULL ORDER BY ts",
-                       (since,)).fetchall()
+    rows = con.execute("SELECT ts, lat, lon FROM vehicle_state WHERE ts >= ? AND lat IS NOT NULL "
+                       "AND COALESCE(source, '') <> ? ORDER BY ts", (since, BY_HAND)).fetchall()
     out: list[Stay] = []
     cur: Stay | None = None
     for r in rows:
@@ -113,19 +113,3 @@ def weekday_habits(con, home, tz: str = "Europe/Paris", weeks: int = 8) -> list[
     out = [{"place": p, "weekday": wd, "day": DAYS_FR[wd], "times": len(dates), "lat": coords[p][0],
             "lon": coords[p][1]} for (p, wd), dates in count.items() if len(dates) >= 2]
     return sorted(out, key=lambda h: -h["times"])
-
-
-def daily_km(con, days: int = 28, tz: str = "Europe/Paris") -> dict[int, float]:
-    """Kilomètres moyens par jour de semaine (0 = lundi), d'après le compteur."""
-    zone = ZoneInfo(tz)
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    per_day: dict = {}
-    for r in con.execute("SELECT ts, mileage_km FROM vehicle_state WHERE ts >= ? AND mileage_km IS NOT NULL "
-                         "ORDER BY ts", (since,)):
-        d = datetime.fromisoformat(r["ts"]).astimezone(zone).date()
-        lo, hi = per_day.get(d, (r["mileage_km"], r["mileage_km"]))
-        per_day[d] = (min(lo, r["mileage_km"]), max(hi, r["mileage_km"]))
-    acc: dict[int, list[float]] = defaultdict(list)
-    for d, (lo, hi) in per_day.items():
-        acc[d.weekday()].append(hi - lo)
-    return {wd: sum(v) / len(v) for wd, v in acc.items() if v}

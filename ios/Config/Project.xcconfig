@@ -13,4 +13,6 @@ EL_APP_SIGN_STYLE = Automatic
 EL_APP_PROFILE =
 EL_WIDGETS_SIGN_STYLE = Automatic
 EL_WIDGETS_PROFILE =
+EL_MESSAGES_SIGN_STYLE = Automatic
+EL_MESSAGES_PROFILE =
 #include? "Signing.local.xcconfig"

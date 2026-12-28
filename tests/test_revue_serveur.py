@@ -164,7 +164,7 @@ def test_releve_des_que_le_compte_est_relie(svc, caplog):  # noqa: F811
 def test_journal_des_taches_sans_adresses(svc, caplog):  # noqa: F811
     caplog.set_level(logging.INFO, logger="chargeplan.jobs")
 
-    class Stop(Exception):
+    class Stop(BaseException):   # la boucle survit à toute erreur ordinaire, même sur son délai (23/12/2026)
         pass
 
     def stop():
@@ -402,7 +402,7 @@ def test_fin_de_charge_discrete_la_nuit_sans_heure_limite(svc):  # noqa: F811
     day = datetime(2026, 12, 16, 15, 0, tzinfo=svc.tz)
     assert end_priority(svc, {}, night) == 2
     assert end_priority(svc, {}, night.replace(hour=22, minute=30)) == 2
-    assert end_priority(svc, {"unplug_by": "2026-12-16T08:00:00+01:00"}, night) == 4   # frais à éviter : ça sonne
+    assert end_priority(svc, {"unplug_by": "2026-12-16T03:45:00+01:00"}, night) == 4   # frais dans l'heure : ça sonne
     assert end_priority(svc, {}, day) == 4 and end_priority(svc, {}, night.replace(hour=7)) == 4
 
 

@@ -1,4 +1,4 @@
-/data/
+/data
 config.yaml
 osrm/
 ntfy/
@@ -12,7 +12,7 @@ __pycache__/
 *.sqlite.gz
 api_token
 tailscale/
-.venv/
+.venv
 .ruff_cache/
 
 .DS_Store

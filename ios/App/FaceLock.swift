@@ -8,12 +8,15 @@ struct FaceLock: ViewModifier {
     @AppStorage("faceid") private var enabled = false
     @Environment(\.scenePhase) private var phase
     @State private var locked = UserDefaults.standard.bool(forKey: "faceid")
+    /// La question ne se pose qu'à l'ouverture : refermée par « Plus tard », elle rend l'appli active, et se reposait aussitôt
+    /// (24/12/2026). Ensuite, c'est le bouton « Déverrouiller ».
+    @State private var away = true
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: phase) { _, p in
-                if p == .background, enabled { locked = true }
-                if p == .active, locked, enabled { unlock() }
+            .onChange(of: phase, initial: true) { _, p in
+                if p == .background { away = true; if enabled { locked = true } }
+                if p == .active, away { away = false; if locked, enabled { unlock() } }
             }
             .onChange(of: locked && enabled, initial: true) { _, v in
                 store.locked = v
@@ -21,7 +24,6 @@ struct FaceLock: ViewModifier {
                 // (clim, klaxon, réglages du serveur) ne passe pas devant (relecture de sécurité du 8/12/2026)
                 if v { LockWindow.shared.show { unlock() } } else { LockWindow.shared.hide() }
             }
-            .task { if locked && enabled { unlock() } }
     }
 
     private func unlock() {
@@ -61,7 +63,7 @@ final class LockWindow {
         window = nil
         UIView.animate(withDuration: 0.25, animations: { w.alpha = 0 }, completion: { _ in
             w.isHidden = true
-            w.windowScene?.windows.first(where: { $0 !== w && !$0.isHidden })?.makeKey()  // l'appli reprend la main
+            w.windowScene?.windows.first(where: { $0.windowLevel == .normal && !$0.isHidden })?.makeKey()  // l'appli reprend la main
         })
     }
 }

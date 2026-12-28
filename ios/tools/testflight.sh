@@ -33,7 +33,7 @@ echo "Archive (build $BUILD)…"
 xcodebuild archive -project ElectronLibre.xcodeproj -scheme ElectronLibre -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$OUT/ElectronLibre.xcarchive" -derivedDataPath build/DerivedDataRelease \
   DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$BUILD" EL_PUSH_VARIANT= \
-  EL_APP_SIGN_STYLE=Automatic EL_APP_PROFILE= EL_WIDGETS_SIGN_STYLE=Automatic EL_WIDGETS_PROFILE= \
+  EL_APP_SIGN_STYLE=Automatic EL_APP_PROFILE= EL_WIDGETS_SIGN_STYLE=Automatic EL_WIDGETS_PROFILE= EL_MESSAGES_SIGN_STYLE=Automatic EL_MESSAGES_PROFILE= \
   "${AUTH[@]}" -quiet
 fi
 BUILD=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$OUT/ElectronLibre.xcarchive/Info.plist")
@@ -51,6 +51,7 @@ cat > "$OUT/ExportOptions.plist" <<PLIST
   <key>provisioningProfiles</key><dict>
     <key>$BASE</key><string>Electron libre App Store</string>
     <key>$BASE.widgets</key><string>Electron libre Widgets App Store</string>
+    <key>$BASE.messages</key><string>Electron libre Messages App Store</string>
     <key>$BASE.watchkitapp</key><string>Electron libre Watch App Store</string>
     <key>$BASE.watchkitapp.widgets</key><string>Electron libre Watch Widgets App Store</string>
   </dict>

@@ -16,6 +16,8 @@ from urllib.parse import quote
 
 SCHEME = "electronlibre"
 CODE_MINUTES = 10
+ASSISTANT_LINK = f"{SCHEME}://ia"   # à part de celui des téléphones : ouvert sur un iPhone, il ne relie rien
+OWNER, ASSISTANT = "owner", "assistant"   # le reste (téléphone, voiture, navigateur) n'a pas de rôle écrit
 
 
 def _now() -> datetime:
@@ -30,26 +32,32 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def new_pairing(con, minutes: int = CODE_MINUTES, owner: bool = False) -> tuple[str, datetime]:
+def new_pairing(con, minutes: int = CODE_MINUTES, owner: bool = False, role: str | None = None) -> tuple[str, datetime]:
     """Un code d'appairage neuf (le code en clair n'est rendu qu'ici, jamais stocké). `owner` : l'appareil relié sera
-    un navigateur principal de plus (il relie et retire les autres), pour ne pas dépendre d'un seul navigateur."""
+    un navigateur principal de plus (il relie et retire les autres), pour ne pas dépendre d'un seul navigateur.
+    `role` ASSISTANT : une IA, dont la clé n'ouvre que `assistant.PREFIX`. Le rôle est celui du code, choisi par qui le
+    crée : ce que dit l'appareil en l'échangeant n'y change rien."""
+    role = OWNER if owner else role
+    if role not in (None, OWNER, ASSISTANT):
+        raise ValueError(f"rôle inconnu : {role}")
     now = _now()
     con.execute("DELETE FROM pairing WHERE expires_ts < ? OR used_ts IS NOT NULL", (_iso(now - timedelta(days=1)),))
     code = secrets.token_urlsafe(24)
     expires = now + timedelta(minutes=minutes)
     con.execute("INSERT INTO pairing(code_hash, created_ts, expires_ts, role) VALUES(?,?,?,?)",
-                (_hash(code), _iso(now), _iso(expires), "owner" if owner else None))
+                (_hash(code), _iso(now), _iso(expires), role))
     con.commit()
     return code, expires
 
 
-def claim(con, code: str, name: str | None = None) -> str | None:
-    """Échange un code valide contre la clé d'un nouvel appareil ; None si le code est faux, périmé ou déjà servi."""
+def claim(con, code: str, name: str | None = None, want: str | None = None) -> str | None:
+    """Échange un code valide contre la clé d'un nouvel appareil ; None si le code est faux, périmé ou déjà servi.
+    `want` : le rôle attendu ; un code d'un autre rôle est refusé et reste bon (une IA ne prend pas la clé d'un iPhone)."""
     if not code or len(code) > 100:
         return None
     now = _now()
     row = con.execute("SELECT * FROM pairing WHERE code_hash=?", (_hash(code),)).fetchone()
-    if not row or row["used_ts"] or row["expires_ts"] < _iso(now):
+    if not row or row["used_ts"] or row["expires_ts"] < _iso(now) or (want and row["role"] != want):
         return None
     cur = con.execute("UPDATE pairing SET used_ts=? WHERE code_hash=? AND used_ts IS NULL", (_iso(now), row["code_hash"]))
     if cur.rowcount != 1:  # servi entre-temps par une autre requête
@@ -58,7 +66,7 @@ def claim(con, code: str, name: str | None = None) -> str | None:
     key = "el_" + secrets.token_urlsafe(32)
     con.execute("INSERT INTO device(name, key_hash, created_ts, last_seen_ts, role) VALUES(?,?,?,?,?)",
                 ((name or "Appareil").strip()[:60] or "Appareil", _hash(key), _iso(now), _iso(now),
-                 "owner" if row["role"] == "owner" else None))
+                 row["role"] if row["role"] in (OWNER, ASSISTANT) else None))
     con.commit()
     return key
 
@@ -191,6 +199,11 @@ def revoke(con, device_id: int) -> bool:
 def pair_url(server: str, code: str) -> str:
     """Ce que contient le QR code : l'appli s'ouvre toute seule depuis l'appareil photo de l'iPhone."""
     return f"{SCHEME}://pair?s={quote(server.rstrip('/'), safe='')}&c={code}"
+
+
+def assistant_url(server: str, code: str) -> str:
+    """Le lien « Relier une IA », à donner à `chargeplan mcp --relier` sur l'ordinateur où elle tourne."""
+    return f"{ASSISTANT_LINK}?s={quote(server.rstrip('/'), safe='')}&c={code}"
 
 
 def web_pair_url(server: str, code: str) -> str:

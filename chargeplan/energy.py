@@ -6,6 +6,7 @@ pas pour une nuit de décembre à 130 km/h.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .profiles import VehicleProfile
@@ -15,12 +16,22 @@ def fr(x: float, d: int = 1) -> str:
     return f"{x:.{d}f}".replace(".", ",")
 
 
+def whole(pct: float) -> int:
+    """Le même nombre rond que les applis, qui arrondissent la valeur donnée à une décimale, la moitié vers le haut."""
+    return math.floor(round(pct, 1) + 0.5)
+
+
 JOURS = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
 
 
 def quand(d, date: bool = False) -> str:
-    """« sam. 19:00 » (ou « sam. 06/12 19:00 ») : strftime('%a') donnerait « Sat » sur le NAS."""
-    return f"{JOURS[d.weekday()]} {d:%d/%m} {d:%H:%M}" if date else f"{JOURS[d.weekday()]} {d:%H:%M}"
+    """« sam. 19 h » (ou « sam. 06/12 19 h 30 ») : strftime('%a') donnerait « Sat » sur le NAS."""
+    return f"{JOURS[d.weekday()]} {d:%d/%m} {heure(d)}" if date else f"{JOURS[d.weekday()]} {heure(d)}"
+
+
+def heure(d) -> str:
+    """« 7 h 45 », « 8 h » : la même écriture partout, notifications et applis (22/12/2026)."""
+    return f"{d.hour} h" + (f" {d.minute:02d}" if d.minute else "")
 
 
 @dataclass

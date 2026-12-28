@@ -1,0 +1,19 @@
+name: Car app
+
+on:
+  push:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest   # comes with JDK 21 and the Android SDK
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build the debug APK
+        working-directory: android
+        run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew --no-daemon :automotive:assembleDebug

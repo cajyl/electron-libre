@@ -60,3 +60,14 @@ def test_commandes_sans_rien_envoyer(svc, monkeypatch):  # noqa: F811
     asyncio.run(p.hvac_stop())
     assert asyncio.run(p.fetch()).hvac_status == "off"
     assert p.endpoint_status("actions/hvac-stop") == "ok" and p.endpoint_status("charge-stop") == "non documenté"
+
+
+def test_le_bilan_de_la_demonstration_a_des_prix(svc):  # noqa: F811
+    """Un curieux ouvre d'abord la démonstration : « prix inconnu » à chaque recharge ne montre rien du bilan."""
+    svc.cfg["vehicle"].update(provider="demo")
+    asyncio.run(svc.import_charge_history())
+    ch = svc.charge_history(180)
+    assert len(ch) > 15 and all(5 < c["paid_eur"] < 30 for c in ch)
+    svc.annotate_charge(ch[0]["start_ts"], paid_eur=3.5)       # un prix noté à la main reste
+    asyncio.run(svc.import_charge_history())
+    assert svc.charge_history(180)[0]["paid_eur"] == 3.5

@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
+<link rel="icon" href="/static/app/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/app/icon-180.png">
 <title>Rappel</title>
 <style>
   :root {
     /* les couleurs d'iOS en mode sombre, comme l'appli (10/12/2026) */
     --bg:#000000; --card:#1c1c1e; --fg:#ffffff; --muted:rgba(235,235,245,.6); --line:rgba(84,84,88,.65);
-    --accent:#0a84ff; --accent-soft:rgba(10,132,255,.18); --ok:#0a84ff; --warn:#ff453a; --radius:26px;
+    --accent:#ffffff; --accent-soft:rgba(255,255,255,.14); --warn:#ff453a; --radius:26px;
     color-scheme: dark;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -22,19 +24,23 @@
   .body { color:var(--muted); white-space:pre-line; font-size:16px; }
   h2 { font-size:15px; font-weight:600; color:var(--muted); margin:26px 16px 8px; }
   button { font:inherit; cursor:pointer; border:none; }
-  .primary { width:100%; background:var(--accent); color:#fff; font-weight:600; border-radius:999px; padding:15px 16px; }
+  .primary { width:100%; background:var(--accent); color:#000; font-weight:600; border-radius:999px; padding:15px 16px; }
   .primary small { display:block; font-weight:400; opacity:.85; font-size:14px; margin-top:2px; }
+  .quiet small { display:block; color:var(--muted); font-size:14px; margin-top:2px; }
   .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
   .grid.two { grid-template-columns:repeat(2, 1fr); }
   .slot { background:var(--card); color:var(--fg); border:0; border-radius:999px; padding:13px 6px; font-weight:600; font-size:16px; }
   .slot:active, .primary:active, .quiet:active { transform:scale(.98); }
   .at { display:flex; gap:8px; margin-top:8px; }
-  .at input { flex:1; font:inherit; font-size:18px; padding:12px 14px; border-radius:12px; border:0; background:var(--card); color:var(--fg); }
+  .at input { flex:1; min-width:0; font:inherit; font-size:18px; padding:12px 14px; border-radius:12px; border:0; background:var(--card); color:var(--fg); }
   .at button { background:var(--accent-soft); color:var(--accent); font-weight:600; border-radius:999px; padding:0 18px; }
   .quiet { width:100%; background:transparent; color:var(--accent); border:0; border-radius:999px; padding:13px; margin-top:10px; }
   .done { text-align:center; padding:36px 18px; }
-  .done .tick { width:56px; height:56px; border-radius:50%; background:var(--ok); color:#fff; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
+  .done .tick { width:56px; height:56px; border-radius:50%; background:#fff; color:#000; display:grid; place-items:center; font-size:30px; margin:0 auto 14px; }
   .done p { margin:6px 0 0; color:var(--muted); }
+  a.primary { display:block; text-align:center; text-decoration:none; margin-top:18px; }
+  button:disabled { opacity:.45; }
+  .car { font-size:17px; font-weight:600; margin:0 18px 12px; }
   .err { color:var(--warn); margin-top:12px; text-align:center; }
   .hint { color:var(--muted); font-size:14px; margin:8px 16px 0; }
   [hidden] { display:none !important; }
@@ -43,14 +49,22 @@
 <body>
 <main>
   <section id="ask">
+    <p class="car" id="car" hidden></p>
     <div class="card">
       <div class="eyebrow" id="kind">Rappel</div>
       <h1 id="title">…</h1>
       <div class="body" id="body"></div>
     </div>
 
+    <div id="lost" hidden>
+      <a class="primary" id="open" href="/">Ouvrir l'appli</a>
+      <button class="quiet" id="again" hidden>Réessayer</button>
+    </div>
+
+    <div id="choices" hidden>
     <div id="sessionBox" hidden>
-      <h2>Viens la débrancher</h2>
+      <h2>Rappel de débranchement</h2>
+      <button class="primary" id="atSuggest" hidden></button>
       <button class="primary" id="atTarget"></button>
     </div>
 
@@ -78,7 +92,8 @@
 
     <button class="quiet" id="limit" hidden></button>
     <button class="quiet" id="off"></button>
-    <div class="err" id="err" hidden></div>
+    <div class="err" id="err" role="alert" hidden></div>
+    </div>
   </section>
 
   <section id="ok" class="card done" hidden>

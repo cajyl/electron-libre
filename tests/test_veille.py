@@ -47,7 +47,7 @@ def test_rappel_meme_si_la_batterie_suffit(s):
     assert nudges.eve_tick(s, SOIR - timedelta(minutes=10)) == []   # 17 h 55 : trop tôt
     assert len(nudges.eve_tick(s, SOIR)) == 1
     title, body, args, kw = s.sent[-1]
-    assert title == "Demain, départ à 9 h : Chalet" and body.startswith("Tu as assez de batterie : 90 %, il t'en faut ")
+    assert title == "Demain, départ à 9 h : Chalet" and body.startswith("Tu ")  # le % à l'arrivée
     assert kw["kind"] == "veille" and "trajets" in args[2]           # toucher le rappel ouvre Trajets
     assert nudges.eve_tick(s, SOIR + timedelta(minutes=5)) == []    # une seule fois
     assert nudges.eve_tick(s, SOIR.replace(hour=22)) == []

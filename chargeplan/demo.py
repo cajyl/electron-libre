@@ -28,6 +28,7 @@ USABLE_KWH = 52.0
 KWH_PER_KM = 0.165
 DRIVE_PCT_PER_H = 0.75             # de 7 h à 20 h : environ 10 % par jour
 AC_KW, DC_KW = 7.4, 70.0
+EUR_AC, EUR_DC = 0.29, 0.45        # €/kWh TTC, des prix d'exemple
 STEP = timedelta(minutes=10)
 MAX_GAP = timedelta(days=3)        # serveur arrêté longtemps : on ne rejoue pas des semaines
 UNPLUGGED = 0.0
@@ -135,8 +136,10 @@ class DemoProvider:
         """Quatre mois de charges inventées (toujours les mêmes), au format de l'historique Renault."""
         rnd = random.Random(7)
         out = []
-        end = _now().replace(minute=0, second=0, microsecond=0) - timedelta(days=2)
-        t = end - timedelta(days=min(days, 120))
+        end = _now() - timedelta(days=2)
+        since = end - timedelta(days=min(days, 120))
+        # depuis une date fixe : calées sur l'heure présente, une nouvelle série s'ajoutait toutes les 6 h (390 charges en 14 jours)
+        t = datetime(2026, 1, 1, tzinfo=timezone.utc)
         while t < end:
             start_soc = rnd.randint(17, 34)
             end_soc = 100 if rnd.random() < 0.15 else 80
@@ -144,10 +147,14 @@ class DemoProvider:
             kwh = round((end_soc - start_soc) / 100 * USABLE_KWH * 1.02, 1)
             minutes = round(kwh / ((DC_KW * 0.8) if fast else AC_KW * 0.95) * 60)
             begin = t.replace(hour=11 if fast else 19, minute=rnd.choice((5, 20, 35, 50)))
+            t += timedelta(days=rnd.uniform(3.5, 6.5))
+            if not since <= begin < end:
+                continue
             out.append({"chargeStartDate": _iso(begin), "chargeEndDate": _iso(begin + timedelta(minutes=minutes)),
                         "chargeStartBatteryLevel": start_soc, "chargeEndBatteryLevel": end_soc,
-                        "chargeEnergyRecovered": kwh, "chargeDuration": minutes, "chargeEndStatus": "ok"})
-            t += timedelta(days=rnd.uniform(3.5, 6.5))
+                        "chargeEnergyRecovered": kwh, "chargeDuration": minutes, "chargeEndStatus": "ok",
+                        # inventé aussi, pertes de la charge comprises : le bilan a quelque chose à montrer
+                        "paidEur": round(kwh / 0.9 * (EUR_DC if fast else EUR_AC), 2)})
         return out
 
 

@@ -10,7 +10,12 @@ permissions:
   packages: write
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
   image:
+    needs: tests
     if: github.repository == 'cajyl/electron-libre'
     runs-on: ubuntu-latest
     steps:

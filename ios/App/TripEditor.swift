@@ -137,6 +137,8 @@ struct TripSheet: View {
     @State private var event: CalendarEvent?
     @State private var added = false
     @State private var book = CalendarBook()
+    /// Déjà copié dans le calendrier : un second toucher ferait un second événement.
+    @State private var askCopy = false
     @AppStorage("calendrier.aussi") private var alsoLast = false  // la case, telle que tu l'as laissée la dernière fois
 
     /// Le serveur suit les trajets d'une année.
@@ -185,13 +187,22 @@ struct TripSheet: View {
                         }
                     } footer: { Text("Il sera proposé d'un toucher la prochaine fois.") }
                 }
+                if let tight = trip?.tight, !tight.gestures.isEmpty, !changed {
+                    Section { TightTrip(tight: tight) }
+                }
                 Section(trip == nil ? "Dans tous les cas" : "Ce qui est prévu") {
                     Promise("list.bullet", "Noté dans Trajets", "Il y reste jusqu'au départ.")
                     if let a = store.trips?.alerts { TripPromises(alerts: a, depart: depart) }
                 }
                 Section {
                     if let t = trip {
-                        Button("Copier dans \(calendarTitle)") { Task { await addNoted(t) } }
+                        Button("Copier dans \(calendarTitle)") {
+                            if let id = t.id, CalendarBook.copied.contains(id) { askCopy = true } else { Task { await addNoted(t) } }
+                        }
+                        .disabled(busy || spot == nil)
+                        .confirmationDialog("Déjà copié dans ton calendrier. Le copier encore ?", isPresented: $askCopy, titleVisibility: .visible) {
+                            Button("Copier encore") { Task { await addNoted(t) } }
+                        } message: { Text("L'événement d'avant y reste.") }
                     } else {
                         Toggle("Le copier aussi dans \(calendarTitle)", isOn: $toCalendar.animation())
                             .onChange(of: toCalendar) { if toCalendar { Task { _ = await book.ask(linked) } } }
@@ -231,7 +242,7 @@ struct TripSheet: View {
             .sheet(item: $event, onDismiss: { if trip == nil || added { dismiss() } }) { e in
                 CalendarEditor(event: e) { saved in
                     added = saved
-                    if saved { store.toast = "Ajouté au calendrier" }
+                    if saved { store.toast = "Ajouté au calendrier"; CalendarBook.keep(e.number) }
                     event = nil
                 }
                 .ignoresSafeArea()
@@ -242,26 +253,43 @@ struct TripSheet: View {
 
     private var picker: some View { SpotPicker(places: places, title: "Où vas-tu ?") { spot = $0; error = nil } }
 
+    /// Ce que montre la feuille n'est plus ce qui est noté sur le serveur.
+    private var changed: Bool {
+        guard let t = trip else { return true }
+        return moved || roundTrip != t.round_trip || abs(depart.timeIntervalSince(Fmt.date(t.depart) ?? depart)) >= 60
+    }
+    /// Un autre lieu que celui du trajet.
+    private var moved: Bool {
+        guard let t = trip, let s = spot else { return true }
+        return s.name != (t.place ?? t.title) || s.address != t.address || s.lat != t.lat || s.lon != t.lon
+    }
+
+    /// Note le lieu s'il est à garder, puis le trajet ; rend le lieu tel que noté et le numéro du trajet.
+    private func write(_ spot: Spot) async throws -> (Spot, Int?) {
+        var s = spot
+        let name = keepName.trimmingCharacters(in: .whitespaces)
+        if keep, !s.saved, !name.isEmpty {
+            try await API().savePlace(name, s)
+            s.name = name  // le trajet porte le nom que tu viens de donner
+            s.saved = true
+            self.spot = s
+        }
+        return (s, try await API().saveTrip(id: trip?.id, to: s, depart: depart, roundTrip: roundTrip))
+    }
+
     private func save() async {
-        guard var s = spot else { return }
+        guard let given = spot else { return }
         busy = true
         defer { busy = false }
         do {
-            let name = keepName.trimmingCharacters(in: .whitespaces)
-            if keep, !s.saved, !name.isEmpty {
-                try await API().savePlace(name, s)
-                s.name = name  // le trajet porte le nom que tu viens de donner
-                spot = s
-                spot?.saved = true
-            }
-            let id = try await API().saveTrip(id: trip?.id, to: s, depart: depart, roundTrip: roundTrip)
+            let (s, id) = try await write(given)
             store.toast = trip == nil ? "Trajet noté" : "Trajet changé"
             if trip == nil { alsoLast = toCalendar }
             if trip == nil, toCalendar {
                 put(CalendarEvent(title: s.name, address: s.address ?? s.name, depart: depart, roundTrip: roundTrip, number: id))
             } else { dismiss() }
             await store.tripsChanged()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 
     /// Le calendrier relié au serveur, s'il l'est.
@@ -288,15 +316,26 @@ struct TripSheet: View {
     }
 
     private func addNoted(_ t: TripItem) async {
+        guard let given = spot else { return }
+        busy = true
+        defer { busy = false }
         let first = await book.ask(linked)
         // tout juste autorisé, sans calendrier relié : la liste s'affiche, à toi de choisir avant d'ajouter
         if first, let c = book.current, !(linked.map { book.isLinked(c, $0) } ?? false) { return }
-        put(CalendarEvent(t))
+        guard changed else { put(CalendarEvent(t)); return }
+        // l'heure ou le lieu viennent de changer : enregistrés d'abord, sinon la copie partait du trajet d'avant et ils étaient perdus
+        let elsewhere = moved
+        do {
+            let (s, _) = try await write(given)
+            put(CalendarEvent(title: elsewhere ? s.name : t.title, address: s.address ?? s.name, depart: depart, roundTrip: roundTrip, number: t.id))
+            await store.tripsChanged()
+        } catch { self.error = error.shown }
     }
 
     /// Directement dans le calendrier choisi ; sans autorisation, ou si iOS refuse, par la fiche d'événement.
     private func put(_ e: CalendarEvent) {
         guard let c = book.current, book.add(e, to: c) else { event = e; return }
+        CalendarBook.keep(e.number)
         store.toast = "\(trip == nil ? "Noté, et ajouté" : "Ajouté") à « \(c.title) »"
         dismiss()
     }
@@ -310,7 +349,7 @@ struct TripSheet: View {
             store.toast = "Trajet supprimé"
             dismiss()
             await store.tripsChanged()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 }
 
@@ -358,10 +397,7 @@ struct TripPromises: View {
     private func day(_ d: Date) -> String {
         if Calendar.current.isDateInToday(d) { return "Aujourd'hui" }
         if Calendar.current.isDateInTomorrow(d) { return "Demain" }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "fr_FR")
-        f.dateFormat = Calendar.current.isDate(d, equalTo: .now, toGranularity: .year) ? "EEEE d MMMM" : "EEEE d MMMM yyyy"
-        return f.string(from: d).capitalizedFirst
+        return Fmt.longDate(d).capitalizedFirst
     }
 }
 
@@ -419,6 +455,14 @@ final class CalendarBook {
     @ObservationIgnored private var loading = false
     @ObservationIgnored private let events = EKEventStore()
     private static let key = "calendrier.choisi"
+    private static let copiedKey = "calendrier.copies"
+
+    /// Les trajets déjà copiés dans un calendrier, par numéro.
+    static var copied: Set<Int> {
+        get { Set(UserDefaults.standard.array(forKey: copiedKey) as? [Int] ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted().suffix(200).map { $0 }, forKey: copiedKey) }
+    }
+    static func keep(_ id: Int?) { if let id { copied.insert(id) } }
 
     var current: EKCalendar? { calendars.first { $0.calendarIdentifier == chosen } }
 
@@ -530,6 +574,7 @@ struct EventSheet: View {
                 } footer: {
                     if trip.needs_place { Text("L'événement n'a pas d'adresse. Je l'ai devinée d'après son titre.") }
                 }
+                if let tight = trip.tight, !tight.gestures.isEmpty { Section { TightTrip(tight: tight) } }
                 Section {
                     Button("Ce n'est pas un trajet", role: .destructive) { confirm = true }
                         .confirmationDialog("Ne plus compter « \(trip.title) » comme un trajet ?", isPresented: $confirm, titleVisibility: .visible) {
@@ -558,6 +603,6 @@ struct EventSheet: View {
             store.toast = s == nil ? "Ce n'est plus un trajet" : "Lieu noté"
             dismiss()
             await store.tripsChanged()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 }

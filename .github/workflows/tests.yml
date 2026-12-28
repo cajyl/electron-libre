@@ -3,6 +3,7 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_call:   # the Docker image waits for these tests
 
 permissions:
   contents: read

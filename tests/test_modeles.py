@@ -97,3 +97,17 @@ def test_le_catalogue_ignore_les_fichiers_caches_du_mac(tmp_path):
     (tmp_path / "._a.yaml").write_bytes(b"\x00\x05\x16\x07\xa3\xff")
     (tmp_path / "b.yaml").write_bytes(b"\xa3 pas de l'UTF-8")
     assert [p["id"] for p in profiles.catalog(tmp_path)] == ["a"]
+
+
+def test_sans_dossier_des_profils_le_serveur_dit_quoi_faire(svc):  # noqa: F811
+    """Un `compose` recopié sans le dossier `profiles` : Docker en crée un vide, et le serveur redémarrait en boucle sur
+    « StopIteration »."""
+    svc.cfg.raw["vehicle"]["profile"] = "auto"
+    vide = svc.cfg.base_dir / "profiles"
+    vide.mkdir()
+    avant = svc.profile
+    assert svc.resolve_profile() is avant                 # en route, elle garde celui qu'elle a
+    svc.profile = None
+    with pytest.raises(SystemExit, match="profiles") as e:
+        svc.resolve_profile()
+    assert str(vide) in str(e.value)

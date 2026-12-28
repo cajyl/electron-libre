@@ -53,6 +53,11 @@ class VehicleProfile:
     # Bornes DC lentes (24 kW de rue) : courbe mesurée, la courbe haute puissance ne s'y applique pas.
     dc_curve_slow: list[tuple[float, float]] | None = None
     dc_slow_max_charger_kw: float = 0.0
+    # la charge en cours, en alternatif : le rythme constaté (min par point de %), qui passe avant la puissance ; et ce que
+    # demande un point au-dessus de `top_from`, par rapport aux autres (1,25 = un quart de plus). Voir `session.tuned`.
+    ac_point_min: float | None = None
+    top_weight: float = 1.0
+    top_from: float = 85.0
     # comment ce profil a été choisi (profil auto) : code du modèle, capacité mesurée, profil trouvé ou générique
     chosen: dict = field(default_factory=dict)
 
@@ -102,7 +107,12 @@ class VehicleProfile:
             if p_batt <= 0.05:
                 break
             kwh_batt = (nxt - soc) / 100.0 * self.usable_kwh
+            if not dc and mid > self.top_from:
+                kwh_batt *= self.top_weight
             minutes = kwh_batt / p_batt * 60.0
+            if not dc and self.ac_point_min:
+                minutes = (nxt - soc) * self.ac_point_min * (self.top_weight if mid > self.top_from else 1.0)
+                kwh_batt = p_batt * minutes / 60.0
             slices.append((minutes, kwh_batt / eff, p_grid))
             soc = nxt
         return slices

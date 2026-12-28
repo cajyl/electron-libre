@@ -42,6 +42,11 @@ lives on a private network (home LAN, Tailscale, WireGuard) but stays safe if so
 - devices get their own keys through one-time QR codes or links (10 minutes, single use; the link carries the code
   in the URL fragment, never sent to the server or proxies); only hashes are stored; only an owner browser or the
   main key can add or revoke devices, and the last owner cannot be revoked from the app;
+- an AI (MCP) runs on its user's computer and gets a key with the `assistant` role: the server refuses it (403) everywhere
+  except `/api/v1/assistant/`, a view with no car command, no setting, no exact position, home address, plate or VIN. It can write three
+  things (a trip, a tariff, a price paid), never silently replacing an existing one, 10 times a minute at most. Titles and
+  places of received invitations are withheld (anyone can send you one, with instructions aimed at an AI), and a trip an
+  AI wrote never starts the climate by itself. Pairing links for phones and for AIs are not interchangeable;
 - a key in the URL (`?token=`) is only accepted for reads (GET), never for commands;
 - notification buttons are signed per method, path and parameters, expire after 36 hours and work once;
 - failed key attempts are throttled per source (429), a valid key always passes; car commands and calls to
@@ -62,7 +67,7 @@ lives on a private network (home LAN, Tailscale, WireGuard) but stays safe if so
 Électron libre est **auto-hébergé** : chacun fait tourner son serveur et en a la charge. Tout le monde peut lire le
 code : rien ne repose sur son secret, seulement sur les clés et des règles simples. Il est pensé pour un réseau
 privé (maison, Tailscale, WireGuard) mais doit rester sûr si quelqu'un l'expose : mêmes règles que ci-dessus. Les
-deux qui comptent le plus :
+trois qui comptent le plus :
 
 - l'accueil (le premier navigateur devient propriétaire sans clé) n'existe que sur un **serveur vierge** : tant
   qu'aucun navigateur ne l'a pris, qu'aucun appareil n'a été relié (même retiré depuis) et que la clé principale n'a
@@ -73,7 +78,9 @@ deux qui comptent le plus :
   principal peut en relier un second (*Plus › Appareils › Relier un navigateur*, « Navigateur principal ») ;
 - **derrière un proxy, ou sur un Docker qui masque l'adresse des appelants** (Docker Desktop, Docker sans root,
   Synology), le serveur ne distingue pas Internet du réseau de la maison : ouvre l'appli web et prends le serveur
-  **avant** de rediriger un port ou de publier quoi que ce soit.
+  **avant** de rediriger un port ou de publier quoi que ce soit ;
+- une IA reliée (MCP) a une clé que le serveur refuse partout, sauf dans la vue faite pour elle (`/api/v1/assistant/`) : elle
+  lit et note, elle ne commande jamais la voiture. Le texte des invitations reçues ne lui est pas transmis.
 
 Les commandes `chargeplan …` se lancent sur le serveur ; avec Docker : `docker compose exec chargeplan chargeplan …`,
 dans le dossier de `docker-compose.yml` (puis `docker compose restart` quand il faut redémarrer). / The `chargeplan …`

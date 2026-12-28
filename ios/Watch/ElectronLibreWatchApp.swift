@@ -10,11 +10,11 @@ struct ElectronLibreWatchApp: App {
             WatchHome()
                 .environment(store)
                 .tint(.white)  // titre et boutons blancs ; le bleu ne dit que l'énergie (batterie, charge, clim en marche)
-                .task { store.start() }
-                .onChange(of: phase) { _, p in
+                .onChange(of: phase, initial: true) { _, p in
                     if p == .active { store.refresh() }
                 }
         }
+        .backgroundTask(.watchConnectivity) {}  // réveillée par l'iPhone : le lien ouvert au lancement reçoit le résumé
     }
 }
 
@@ -56,16 +56,23 @@ struct WatchHome: View {
                     Text(Fmt.num(g.car.soc)).font(.system(size: 50, weight: .thin)).monospacedDigit()
                     Text("%").font(.title3.weight(.light)).foregroundStyle(Look.text2)
                     Spacer()
-                    if g.car.charging == true {
-                        Image(systemName: "bolt.fill").foregroundStyle(Look.charge).glow()
+                    if let phase = g.phase() {
+                        // la vitesse à côté du % : ce qu'on vérifie au poignet après avoir branché
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Image(systemName: phase.symbol).foregroundStyle(phase.light)
+                            if phase == .charging || phase == .stopped, let c = g.charge, let v = c.speedText {
+                                Text(v).font(.footnote.weight(.semibold)).monospacedDigit()
+                                    .foregroundStyle(c.stuck || c.speed_tone == "bad" ? Look.red : .white)
+                            }
+                        }
                     }
                 }
-                LightLine(soc: g.car.soc, height: 4)
+                LightLine(soc: g.car.soc, height: 4, charging: g.charging)
                 Text("\(Fmt.num(g.car.range_km)) km").font(.headline).monospacedDigit()
                 Text(line).font(.footnote).foregroundStyle(color).glow(color, radius: 5, on: color == Look.charge)
-                if let c = g.charge, g.car.charging == true, let p = g.car.power_kw {
-                    Text("\(Fmt.num(p, 1)) kW\(c.station.map { ", " + $0 } ?? "")")
-                        .font(.footnote).foregroundStyle(Look.text2).lineLimit(2)
+                if let c = g.charge, let phase = g.phase() {
+                    Text(phase.advice(seen: g.lastNews) ?? [c.speedNote, c.stationName].compactMap { $0 }.joined(separator: ", "))
+                        .font(.footnote).foregroundStyle(Look.text2).lineLimit(3)
                 }
                 HStack(spacing: 8) {
                     // la clim ne part jamais d'un seul toucher : on confirme (ou on l'arrête si elle tourne)
@@ -85,7 +92,7 @@ struct WatchHome: View {
                              : "Elle chauffe ou refroidit l'habitacle à la température réglée sur le serveur.")
                     }
                     NavigationLink {
-                        LimitPicker(current: g.limit_pct)
+                        LimitPicker(current: g.limit_pct, advised: g.limit_advice?.pct)
                     } label: {
                         Pill(title: "Limite \(g.limit_pct.map { "\($0)" } ?? "?") %", systemImage: "battery.75percent")
                     }
@@ -102,26 +109,26 @@ struct WatchHome: View {
                     Button("Annuler", role: .cancel) {}
                 }
                 if store.demo {
-                    Text("Données d'exemple").font(.caption2).foregroundStyle(Look.text3)
+                    Text("Données d'exemple").font(.caption2).foregroundStyle(Look.text2)
                 } else if let a = g.ageNow {
                     Text(a < 2 ? "Relevé à l'instant" : "Relevé il y a \(Self.age(a))")
-                        .font(.caption2).foregroundStyle(Look.text3)
+                        .font(.caption2).foregroundStyle(Look.text2)
                 }
             }
         }
-        .navigationTitle(g.name.count > 12 ? "Électron" : g.name)
+        .navigationTitle(g.name.count > 12 ? "Électron libre" : g.name)
     }
 
     private var empty: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Image(systemName: "bolt.car").font(.title2).foregroundStyle(Look.charge).glow()
-                Text("Ouvre Électron sur l'iPhone : la montre reçoit la voiture par lui.")
+                Text("Ouvre Électron libre sur l'iPhone : la montre reçoit la voiture par lui.")
                     .font(.footnote)
                 Button("Voir un exemple") { store.showDemo() }
             }
         }
-        .navigationTitle("Électron")
+        .navigationTitle("Électron libre")
     }
 
     static func age(_ minutes: Double) -> String {
@@ -149,16 +156,20 @@ private struct LimitPicker: View {
     @Environment(WatchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let current: Int?
+    var advised: Int? = nil
 
     var body: some View {
         List {
-            ForEach([80, 90, 100], id: \.self) { p in
+            ForEach(Set([80, 90, 100] + (advised.map { [$0] } ?? [])).sorted(), id: \.self) { p in
                 Button {
                     store.setLimit(p)
                     dismiss()
                 } label: {
                     HStack {
-                        Text("\(p) %").monospacedDigit()
+                        VStack(alignment: .leading) {
+                            Text("\(p) %").monospacedDigit()
+                            if p == advised { Text("conseillé").font(.footnote).foregroundStyle(Look.text2) }
+                        }
                         Spacer()
                         if p == current { Image(systemName: "checkmark").foregroundStyle(Look.charge).glow() }
                     }

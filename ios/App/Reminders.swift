@@ -14,6 +14,16 @@ enum AppLink: Identifiable, Equatable {
         switch self { case .parking, .reminder: return true; default: return false }
     }
 
+    /// La voiture nommée par un lien du serveur (« /rappel?key=...&voiture=2 »).
+    static func car(_ path: String) -> Int? {
+        URLComponents(string: "https://app" + path)?.queryItems?.first { $0.name == "voiture" }?.value.flatMap(Int.init)
+    }
+    /// Celle d'un lien complet : dans son chemin, ou à côté (un message de l'appli).
+    static func car(_ url: URL) -> Int? {
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        return q?.first { $0.name == "path" }?.value.flatMap(car) ?? q?.first { $0.name == "voiture" }?.value.flatMap(Int.init)
+    }
+
     static func parse(_ url: URL) -> AppLink? {
         guard url.scheme?.lowercased() == "electronlibre", url.host?.lowercased() == "open",
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value,
@@ -44,6 +54,11 @@ struct UnplugReminder: View {
             Plate(title: "Rappel pour débrancher", systemImage: "bell") {
                 Text(state).font(.subheadline).foregroundStyle(Look.text2)
                 if let error { Notice(text: error) }
+                if c.remind_at == nil, let s = c.remind_suggestion {
+                    // l'heure sensée d'un toucher : avant l'heure limite, ou au matin (22/12/2026)
+                    Button { choose(sid, s.query) } label: { Text(s.label.unbreakable).multilineTextAlignment(.center).padding(.horizontal, 12).glassCapsule() }
+                        .buttonStyle(Pressable()).disabled(busy)
+                }
                 Menu {
                     ForEach(ms?.steps ?? []) { s in
                         Button("À \(Fmt.num(s.soc)) %, vers \(Fmt.hm(s.at))") { choose(sid, "soc=\(Int(s.soc))") }
@@ -54,7 +69,7 @@ struct UnplugReminder: View {
                     Button("Dans 2 h") { choose(sid, "minutes=120") }
                     Button("À une heure précise…") { picking = true }
                 } label: {
-                    Text(c.remind_at == nil ? "Me rappeler…" : "Changer le rappel…").glassCapsule()
+                    Text(c.remind_at != nil ? "Changer le rappel…" : c.remind_suggestion == nil ? "Me rappeler…" : "Un autre moment…").glassCapsule()
                 }
                 .buttonStyle(Pressable())
                 .disabled(busy)
@@ -62,10 +77,14 @@ struct UnplugReminder: View {
                     Button { choose(sid, "off=1") } label: { Text("Ne pas me rappeler").glassCapsule() }
                         .buttonStyle(Pressable()).disabled(busy)
                 }
+                Divider().padding(.vertical, 2)
+                if store.car == store.mine { UnplugAlarmToggle() } else {
+                    Text("L'alarme pour débrancher suit la voiture de cet iPhone (Plus, Voitures suivies).").font(.footnote).foregroundStyle(Look.text2)
+                }
             }
             .task { ms = try? await API().milestones() }
             .sheet(isPresented: $picking) {
-                HourSheet(title: "Me rappeler à") { d in await send(sid, API().until(d)) }.presentationDetents([.height(320)])
+                HourSheet(title: "Me rappeler à") { d in await send(sid, API().until(d)); return error }.presentationDetents([.height(360)])
             }
         }
     }
@@ -73,7 +92,8 @@ struct UnplugReminder: View {
     private var state: String {
         if let at = c.remind_at, Fmt.date(at) != nil { return "Je te préviens \(Fmt.when(at))." }
         if c.remind == "off" { return "Pas de rappel. Les heures limites restent surveillées." }
-        return "Je te préviens quand tu veux ; les heures limites sont surveillées dans tous les cas."
+        return c.remind_suggestion == nil ? "Je te préviens quand tu veux ; les heures limites sont surveillées dans tous les cas."
+            : "Je te préviens quand tu veux. Ma proposition :"
     }
 
     private func choose(_ sid: Int, _ q: String) { Task { await send(sid, q) } }
@@ -85,24 +105,30 @@ struct UnplugReminder: View {
             let r = try await API().remindUnplug(sid, q)
             store.glance?.charge?.remind = r.remind
             store.glance?.charge?.remind_at = r.at
+            await store.refresh()  // l'alarme suit la nouvelle heure tout de suite
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 }
 
-/// Une heure à la roulette ; déjà passée aujourd'hui, c'est celle de demain.
+/// Une heure à la roulette ; déjà passée aujourd'hui, c'est celle de demain. `done` rend ce qui a raté : la feuille reste alors ouverte
+/// et le dit.
 struct HourSheet: View {
     let title: String
-    let done: (Date) async -> Void
+    let done: (Date) async -> String?
+    @State private var error: String?
     @Environment(\.dismiss) private var dismiss
     @State private var at = Date().addingTimeInterval(3600)
     @State private var busy = false
 
     var body: some View {
         NavigationStack {
-            DatePicker(title, selection: $at, displayedComponents: .hourAndMinute)
-                .datePickerStyle(.wheel).labelsHidden()
-                .environment(\.locale, Locale(identifier: "fr_FR"))
+            VStack(spacing: 8) {
+                if let error { Notice(text: error).padding(.horizontal, Look.margin) }
+                DatePicker(title, selection: $at, displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.wheel).labelsHidden()
+                    .environment(\.locale, Locale(identifier: "fr_FR"))
+            }
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Annuler") { dismiss() } }
@@ -110,7 +136,11 @@ struct HourSheet: View {
                         Button("Enregistrer") {
                             busy = true
                             let c = Calendar.current.dateComponents([.hour, .minute], from: at)
-                            Task { await done(Calendar.current.nextDate(after: .now, matching: c, matchingPolicy: .nextTime) ?? at); dismiss() }
+                            Task {
+                                error = await done(Calendar.current.nextDate(after: .now, matching: c, matchingPolicy: .nextTime) ?? at)
+                                busy = false
+                                if error == nil { dismiss() }
+                            }
                         }
                         .disabled(busy)
                     }
@@ -182,7 +212,8 @@ struct ReminderSheet: View {
                         Section { Text("La voiture est déjà débranchée.") }
                     } else {
                         Section("Rappelle-moi") {
-                            if r.kind == "session", let e = r.eta_target, let t = r.target_soc {
+                            if let s = r.suggestion { Button(s.label.unbreakable) { send(r, s.query) } }
+                            if r.kind == "session", r.suggestion?.query != "at=target", let e = r.eta_target, let t = r.target_soc {
                                 Button("Quand elle sera à \(Fmt.num(t)) %, vers \(Fmt.hm(e))") { send(r, "at=target") }
                             }
                             Button("Dans 30 min") { send(r, "minutes=30") }
@@ -201,9 +232,9 @@ struct ReminderSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fermer") { dismiss() } } }
             .sheet(isPresented: $picking) {
-                HourSheet(title: "Me rappeler à") { d in if let r { await go(r, API().until(d)) } }.presentationDetents([.height(320)])
+                HourSheet(title: "Me rappeler à") { d in if let r { await go(r, API().until(d)) }; return error }.presentationDetents([.height(360)])
             }
-            .task { do { r = try await API().reminder(key) } catch { self.error = error.localizedDescription } }
+            .task { do { r = try await API().reminder(key) } catch { self.error = error.shown } }
         }
     }
 
@@ -217,7 +248,7 @@ struct ReminderSheet: View {
             let out = r.kind == "session" && r.sid != nil ? try await API().remindUnplug(r.sid!, q) : try await API().snoozeReminder(key, q)
             withAnimation { done = "Je te le rappelle \(Fmt.when(out.at))." }
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 
     private func stop(_ r: Reminder) {
@@ -230,7 +261,7 @@ struct ReminderSheet: View {
                     done = r.kind == "soir" ? "Je te laisse tranquille jusqu'à demain soir."
                         : r.kind == "session" ? "Pas de rappel. Les heures limites restent surveillées." : "Rappel annulé."
                 }
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = error.shown }
         }
     }
 }

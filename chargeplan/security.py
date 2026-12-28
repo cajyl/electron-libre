@@ -6,16 +6,17 @@ des règles simples. Voir SECURITY.md.
 
 from __future__ import annotations
 
-import re
-
 import ipaddress
 import logging
 import os
+import re
 import secrets
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from starlette.middleware.gzip import GZipMiddleware
 
 log = logging.getLogger(__name__)
 
@@ -240,9 +241,11 @@ class FailedAuth:
             self.fails.popitem(last=False)
 
 
-CSP = ("default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; "
-       "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
-       "img-src 'self' data: blob: https://tile.openstreetmap.org https://cdnjs.cloudflare.com; "
+# Leaflet seul, pas tout cdnjs : ce domaine sert aussi des bibliothèques qui contournent une telle politique (23/12/2026)
+LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/"
+CSP = (f"default-src 'self'; script-src 'self' {LEAFLET}; "
+       f"style-src 'self' 'unsafe-inline' {LEAFLET}; "
+       f"img-src 'self' data: blob: https://tile.openstreetmap.org {LEAFLET}; "
        "connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; "
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 CSP_DOCS = "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"   # pages de FastAPI (/docs, autre CDN)
@@ -256,6 +259,19 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": CSP,
     "Permissions-Policy": "camera=(), microphone=(), payment=()",
 }
+
+
+class Compress:
+    """L'appli web et les listes de bornes compressées, rien d'autre : une réponse qui porte un secret et recopie une saisie ne doit
+    pas l'être (la taille trahirait le secret). La carte d'une ville passe de 2 Mo à 200 Ko (revue du 23/12/2026)."""
+    PATHS = re.compile(r"^/$|^/static/.*\.(?:js|css|html|svg|webmanifest)$|^/api/chargers(?:/near)?$|^/api/v1/chargers/near$")
+
+    def __init__(self, app):
+        self.app, self.zipped = app, GZipMiddleware(app, minimum_size=1000, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        app = self.zipped if scope["type"] == "http" and self.PATHS.match(scope["path"]) else self.app
+        await app(scope, receive, send)
 
 
 class BodyLimit:
@@ -319,10 +335,10 @@ class Cooldown:
 _URL = re.compile(r"https?://\S+")
 
 
-def safe(e: object) -> str:
+def safe(e: object, limit: int | None = 300) -> str:
     """Un message d'erreur sans les adresses appelées : elles portent la position de la voiture (météo, itinéraire),
     l'identifiant du compte Renault et le numéro de série de la voiture (revue de sécurité du 16/12/2026)."""
-    return _URL.sub("<adresse>", str(e))[:300]
+    return _URL.sub("<adresse>", str(e))[:limit]
 
 
 def browser_origin(origin: str | None, request) -> str | None:

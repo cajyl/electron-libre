@@ -118,7 +118,7 @@ def test_mcdo_demonte_est_ecarte(con, profile, rules):
     assert mc["reliability"]["usable"] is False and mc["reliability"]["label"] == "à éviter"
     lidl = evaluate_station(con, _station(con, "FRLDLPLFR9001"), profile, rules, req)
     assert lidl["reliability"]["score"] >= 70
-    assert lidl["price"]["source"] == "manuel" and lidl["eur_kwh"] == pytest.approx(0.29, abs=0.01)
+    assert lidl["price"]["source"] == "manuel" and lidl["eur_kwh"] == pytest.approx(0.39, abs=0.01)   # sans l'appli Lidl Plus
 
 
 def test_near_granges_classe_les_bornes(con, profile, rules):
@@ -126,7 +126,7 @@ def test_near_granges_classe_les_bornes(con, profile, rules):
     res = near(con, 46.054, 2.120, 25, profile, rules, req)
     ids = [r["id_station"] for r in res]
     assert "FRIZFPFAST901" not in ids
-    assert ids[0] == "FRLDLPLFR9001"  # Lidl : 0,29 €, fiable, proche
+    assert ids[0] == "FRLDLPLFR9001"  # Lidl : 0,39 €, fiable, proche
 
 
 # ---------------------------------------------------------------- planificateur

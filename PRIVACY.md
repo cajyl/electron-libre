@@ -21,22 +21,32 @@ analytics or crash-reporting library.
   form of iOS, already filled in, and cannot read your calendars.
 - If you allow notifications, the app gives your server the iPhone's Apple notification token, kept on your
   server.
-- **Your server's web app** loads its map tiles from OpenStreetMap and the Leaflet library from cdnjs (Cloudflare),
-  which see your browser's address. Its "go there" and "add to calendar" (« Ajouter au calendrier ») links open Apple Maps, Google Maps or
+- **Your server's web app**, when you open the charger map, loads its tiles from OpenStreetMap and the Leaflet library from cdnjs (Cloudflare),
+  which see your browser's address; OpenStreetMap also sees the name of your server, as its rules require. "See the
+  reviews" opens Google Maps with the name and address of the charger, only when you tap it. Its "go there" and "add to calendar" (« Ajouter au calendrier ») links open Apple Maps, Google Maps or
   Google Calendar only when you tap them.
 - **Your server** keeps its data at home (an SQLite database): car readings (battery, mileage, position), charging
-  sessions, trips, settings. The car maker's password is never stored: only a token is, on your server.
+  sessions, trips, settings. They stay as long as you keep them: nothing is erased on its own, and the README says how to
+  export or erase everything. The car maker's password is never stored: only a token is, on your server.
+- **Other drivers**: if someone else drives the car, tell them its position and trips are recorded. For a company car
+  given to an employee, the employer is responsible, and location tracking is regulated.
 - **Services called by your server**, not by us: the car maker's connected service (with your credentials), the
-  French national charger database and published tariffs (data.gouv.fr), address search (IGN Géoplateforme, with
-  the national address database as a fallback), the weather at the car's position (Open-Meteo), routes (the public
-  OSRM server) and, if you set them up, your calendar (the iCal address you provide) and ntfy (the public ntfy.sh
+  French national charger database and published tariffs (data.gouv.fr), the average petrol price in France
+  (data.economie.gouv.fr, nothing about you in the request), address search and the name of the town where the car is (IGN
+  Géoplateforme, with the national address database as a fallback; the car's position is rounded to about 100 m), the
+  weather at the car's position, rounded to about 1 km (Open-Meteo), routes (the public OSRM server) and, if you set them up, your calendar (the iCal address you provide) and ntfy (the public ntfy.sh
   server by default, or your own).
+- **An AI, only if you link one** (*Plus › Appareils › Relier une IA*): what it reads goes to the provider of that AI, under
+  that provider's rules: battery, trips with their titles and addresses, chargers, charges and costs, and the car's place in
+  words ("at home", the name of a saved place, the town). Never your home address (it becomes "maison"), the car's exact
+  position, its plate or VIN, nor the title and place of an invitation you received. Distances from the car or your home are
+  given to the kilometre; the neighbourhood can still be guessed from the chargers nearby.
 - **Apple notifications**: only if your server has an Apple key; the content goes from your server to Apple, then to
   your iPhone.
 - **TestFlight**: Apple may pass on to the publisher the crash reports and feedback you choose to send, under its
-  own rules.
+  own rules. They only serve to fix the app; write to `electronlibre@cajyl.com` to have a message deleted.
 
-Questions: the Discussions of the `github.com/cajyl/electron-libre` repository.
+Questions: the Discussions of the `github.com/cajyl/electron-libre` repository, or `electronlibre@cajyl.com`.
 
 ## Français
 
@@ -57,20 +67,35 @@ applis ne contiennent de bibliothèque de statistiques ou de rapports de plantag
   tu refuses, elle ouvre la fiche d'événement d'iOS, déjà remplie, et ne peut pas lire tes calendriers.
 - Si tu acceptes les notifications, l'appli donne à ton serveur le jeton de notification d'Apple de l'iPhone, gardé
   sur ton serveur.
-- **L'appli web** de ton serveur charge sa carte depuis OpenStreetMap et la bibliothèque Leaflet depuis cdnjs
-  (Cloudflare), qui voient l'adresse de ton navigateur. Ses liens « Y aller » et « Ajouter au calendrier » ouvrent Plans,
+- **L'appli de l'écran de la voiture** (Android Automotive, expérimentale) lit dans la voiture la batterie, l'autonomie, la
+  prise et, si tu l'autorises, la position, et les envoie à ton serveur seulement. « Y aller » ouvre le GPS de la voiture.
+- **L'appli web** de ton serveur, quand tu ouvres la carte des bornes, la charge depuis OpenStreetMap et la bibliothèque Leaflet depuis cdnjs
+  (Cloudflare), qui voient l'adresse de ton navigateur ; OpenStreetMap voit aussi le nom de ton serveur, comme ses règles
+  le demandent. « Voir les avis » ouvre Google Maps avec le nom et l'adresse de la borne, seulement quand tu le touches. Ses liens « Y aller » et « Ajouter au calendrier » ouvrent Plans,
   Google Maps ou Google Agenda seulement quand tu les touches.
 - **Ton serveur** garde ses données chez toi (base SQLite) : relevés de la voiture (batterie, kilométrage,
-  position), charges, trajets, réglages. Le mot de passe du constructeur n'est jamais stocké : seul un jeton l'est,
+  position), charges, trajets, réglages. Elles restent tant que tu les gardes : rien ne s'efface tout seul, et le README
+  dit comment tout exporter ou tout effacer. Le mot de passe du constructeur n'est jamais stocké : seul un jeton l'est,
   sur ton serveur.
+- **Les autres conducteurs** : si quelqu'un d'autre conduit la voiture, dis-lui que sa position et ses trajets sont
+  enregistrés. Pour une voiture de société confiée à un salarié, l'employeur est responsable, et la géolocalisation est
+  encadrée.
 - **Services appelés par ton serveur**, pas par nous : le service connecté du constructeur de ta voiture (avec tes
-  identifiants), la base nationale des bornes et les tarifs publiés (data.gouv.fr), la recherche d'adresses
-  (Géoplateforme de l'IGN, et la Base Adresse Nationale en secours), la météo à la position de la voiture
-  (Open-Meteo), les itinéraires (serveur public OSRM) et, si tu les branches, ton agenda (l'adresse iCal que tu
+  identifiants), la base nationale des bornes et les tarifs publiés (data.gouv.fr), le prix moyen de l'essence en France
+  (data.economie.gouv.fr, une demande qui ne dit rien de toi), la recherche d'adresses et le nom de la commune où est la
+  voiture (Géoplateforme de l'IGN, et la Base Adresse Nationale en secours ; position arrondie à une centaine de mètres),
+  la météo à la position de la voiture, arrondie à un kilomètre environ (Open-Meteo), les itinéraires (serveur public OSRM) et, si tu les branches, ton agenda (l'adresse iCal que tu
   donnes) et ntfy (le serveur public ntfy.sh par défaut, ou le tien).
+- **Une IA, seulement si tu en relies une** (*Plus › Appareils › Relier une IA*) : ce qu'elle lit part chez le fournisseur de
+  cette IA, selon ses propres règles : batterie, trajets avec leur titre et leur adresse, bornes, recharges et coûts, et le
+  lieu de la voiture en mots (« à la maison », le nom d'un lieu enregistré, la commune). Jamais l'adresse de ta maison (elle
+  devient « maison »), la position exacte de la voiture, sa plaque ni son numéro de série, ni le titre et le lieu d'une
+  invitation reçue. Les distances depuis la voiture ou la maison sont données au kilomètre ; le quartier, lui, se devine
+  aux bornes voisines.
 - **Notifications d'Apple** : seulement si ton serveur a une clé d'Apple ; le contenu va de ton serveur à Apple,
   puis à ton iPhone.
 - **TestFlight** : Apple peut transmettre à l'éditeur les rapports de plantage et les commentaires que tu choisis
-  d'envoyer, selon ses propres règles.
+  d'envoyer, selon ses propres règles. Ils ne servent qu'à corriger l'appli ; écris à `electronlibre@cajyl.com` pour faire
+  effacer un message.
 
-Questions : les Discussions du dépôt `github.com/cajyl/electron-libre`.
+Questions : les Discussions du dépôt `github.com/cajyl/electron-libre`, ou `electronlibre@cajyl.com`.

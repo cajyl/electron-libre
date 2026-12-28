@@ -8,6 +8,10 @@ struct ElectronShortcuts: AppShortcutsProvider {
                     phrases: ["Batterie de la voiture avec \(.applicationName)", "\(.applicationName) batterie",
                               "Combien de batterie dans la voiture avec \(.applicationName)"],
                     shortTitle: "Batterie", systemImageName: "bolt.car")
+        AppShortcut(intent: ChargeCheckIntent(),
+                    phrases: ["Est-ce que ça charge avec \(.applicationName)", "\(.applicationName) est-ce que ça charge",
+                              "Est-ce que la voiture charge avec \(.applicationName)"],
+                    shortTitle: "Ça charge ?", systemImageName: "bolt.badge.checkmark")
         AppShortcut(intent: StartClimateIntent(),
                     phrases: ["Chauffe la voiture avec \(.applicationName)", "Lance la clim avec \(.applicationName)"],
                     shortTitle: "Lancer la clim", systemImageName: "fan")

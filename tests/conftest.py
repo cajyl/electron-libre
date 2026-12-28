@@ -2,6 +2,7 @@
 
 import csv
 import io
+import socket
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -86,6 +87,20 @@ def profile():
 def rules():
     import yaml
     return load_network_rules(yaml.safe_load((PKG / "data" / "networks.yaml").read_text(encoding="utf-8")))
+
+
+@pytest.fixture(autouse=True)
+def sans_internet(monkeypatch):
+    """Aucun essai ne sort sur Internet : vite, pareil partout, et rien de demandé aux services publics (24/12/2026 : un essai attendait
+    le géocodeur de l'IGN, et bloquait quand il ne répondait pas)."""
+    vrai = socket.getaddrinfo
+
+    def local(host, *a, **k):
+        nom = host.decode() if isinstance(host, bytes) else host
+        if nom not in (None, "", "localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            raise socket.gaierror(socket.EAI_NONAME, f"pas d'Internet dans les essais ({nom})")
+        return vrai(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", local)
 
 
 @pytest.fixture

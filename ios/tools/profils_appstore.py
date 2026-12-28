@@ -45,6 +45,7 @@ BASE = base_bundle()
 PROFILES = {
     BASE: "Electron libre App Store",
     BASE + ".widgets": "Electron libre Widgets App Store",
+    BASE + ".messages": "Electron libre Messages App Store",
     BASE + ".watchkitapp": "Electron libre Watch App Store",
     BASE + ".watchkitapp.widgets": "Electron libre Watch Widgets App Store",
 }

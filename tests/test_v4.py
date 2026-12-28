@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from chargeplan import db, hours, irve, session
+from chargeplan import db, hours, irve, notify, session
 from chargeplan.chargers import ChargeRequest, display_name, evaluate_station, near, pricing_for
 from chargeplan.planner import Place, plan_trip
 from chargeplan.pricing import load_network_rules, match_rule, parse_structured, parse_tarification, rates_at
@@ -154,6 +154,16 @@ EASYCHARGE = ("entre 08:00 et 20:00 : 0.30916667€ par kwh de charge, 3.75€ p
               "entre 20:00 et 08:00 : 0.30916667€ par kwh de charge, par défaut : 0.30916667€ par kwh de charge")
 
 
+def test_l_heure_limite_tombe_pile_sur_le_changement_de_tarif():
+    from chargeplan.optimize import _deadline
+    from zoneinfo import ZoneInfo
+    p = ZoneInfo("Europe/Paris")
+    start = datetime(2026, 12, 22, 20, 31, 25, tzinfo=p)
+    until, why = _deadline(parse_structured(EASYCHARGE), start, datetime(2026, 12, 23, 2, 33, tzinfo=p))
+    assert until == datetime(2026, 12, 23, 8, 0, tzinfo=p)      # 8 h 01 avant le 22/12/2026
+    assert "dès 8 h" in why and "8 h 0" not in why
+
+
 def test_texte_structure_devient_un_tarif_avec_occupation():
     t = parse_structured(EASYCHARGE)
     day, night = rates_at(t, datetime(2026, 12, 7, 9, 0)), rates_at(t, datetime(2026, 12, 7, 22, 0))
@@ -224,7 +234,7 @@ def test_borne_fermee_ecartee_de_near(con, profile, rules):
     assert "FRSWSE9000000001" not in ids
     closed = [e for e in near(con, 46.0400, 2.0880, 5, profile, rules, req, include_closed=True)
               if e["id_station"] == "FRSWSE9000000001"][0]
-    assert closed["open"] is False and closed["price"]["notes"][0].startswith("fermée à cette heure, ouvre lun. 08:00")
+    assert closed["open"] is False and closed["price"]["notes"][0].startswith("fermée à cette heure, ouvre lun. 8 h")
 
 
 def test_arret_ferme_a_l_heure_de_passage_ecarte(con, profile, rules):
@@ -353,12 +363,12 @@ def test_pas_d_alarme_si_la_charge_en_cours_suffit(svc):  # noqa: F811
     svc.con.commit()
 
     class Plan:
-        verdict, soc_target, headline = "charge_before", 60, "Charge AVANT de partir"
+        verdict, soc_target, headline = "charge_before", 60, "Charge avant de partir"
         depart = (now + timedelta(hours=5)).isoformat()
 
     p = Plan()
     svc._covered_by_charge(p)
-    assert p.verdict == "en_charge" and p.headline.startswith("Ça passe")
+    assert p.verdict == "en_charge" and p.headline.startswith("En charge : 80 % prévus vers ")
     p2 = Plan()
     p2.depart = (now + timedelta(minutes=30)).isoformat()  # départ avant la fin : ≈ 42 %, pas assez
     svc._covered_by_charge(p2)
@@ -372,7 +382,7 @@ def test_plan_signale_un_releve_ancien(svc):  # noqa: F811
     assert p.advice[0].startswith("batterie relevée il y a 10 h (50 %)")
 
 
-def test_premiere_alerte_la_veille_pas_trois_jours_avant(svc):  # noqa: F811
+def test_premiere_alerte_la_veille_pas_trois_jours_avant(svc, monkeypatch):  # noqa: F811
     store_state(svc.con, VehicleState(ts=datetime.now(timezone.utc).isoformat(timespec="seconds"), soc=20))
 
     def trip(hours_ahead):
@@ -381,6 +391,8 @@ def test_premiere_alerte_la_veille_pas_trois_jours_avant(svc):  # noqa: F811
                         "VALUES(?,?,?,?,?,?,0)", (f"Visite {hours_ahead}", "x", "x", 46.607, 1.693, dep.isoformat()))
         svc.con.commit()
 
+    # de jour : la nuit, une alerte attend 7 h (revue du 23/12/2026)
+    monkeypatch.setattr(notify, "night", lambda now: False)
     trip(60)
     assert svc.check_agenda_and_alert() == []
     trip(20)

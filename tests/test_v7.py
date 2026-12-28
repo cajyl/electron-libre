@@ -31,11 +31,11 @@ def _state(svc, now, soc, **kw):  # noqa: F811
 
 def test_rythme_de_conso_d_apres_l_historique(svc):  # noqa: F811
     now = datetime(2026, 12, 7, 9, 0, tzinfo=P)
-    # 30 jours : 40 % au départ, +60 +50 +40 de charges, 50 % maintenant : 140 % consommés en 30 jours
+    # entre deux charges : 55, 45 puis 40 points en 10 jours ; on retient la médiane, qu'un grand trajet ne tire pas
     _charges(svc, now, [(30, 40, 100), (20, 45, 95), (10, 50, 90)])
     _state(svc, now, 50)
     r = insights.daily_rate(svc.con, now)
-    assert r == {"pct_day": round(140 / 30, 1), "days": 30, "charges": 3}
+    assert r == {"pct_day": 4.5, "days": 30, "charges": 3}
     # trop peu de recul : pas de rythme inventé
     svc.con.execute("DELETE FROM charge_history")
     _charges(svc, now, [(5, 40, 100), (3, 45, 95), (1, 50, 90)])
@@ -44,15 +44,15 @@ def test_rythme_de_conso_d_apres_l_historique(svc):  # noqa: F811
 
 def test_batterie_prevue_et_moment_de_recharger(svc):  # noqa: F811
     now = datetime(2026, 12, 7, 9, 0, tzinfo=P)  # lundi
-    _charges(svc, now, [(30, 40, 100), (20, 30, 100), (10, 30, 100)])  # 200 + 40 - 50 = 190 % en 30 j
+    _charges(svc, now, [(30, 40, 100), (20, 37, 100), (10, 37, 100)])  # 63 points en 10 jours
     _state(svc, now, 50)
     fc = insights.forecast(svc, now, trips=[])
-    assert fc["rate"]["pct_day"] == round(190 / 30, 1)
+    assert fc["rate"]["pct_day"] == 6.3
     cb = fc["charge_by"]
-    # 30 points au-dessus du plancher à 6,3 % par jour : sous 20 % samedi vers 3 h, donc brancher vendredi soir
-    assert cb["t"].startswith("2026-12-12T03") and cb["advise"].startswith("2026-12-11T20:00")
-    assert cb["reason"] == "sous 20 % dans la nuit de vendredi à samedi"
-    assert [d["below"] for d in fc["days"]][:6] == [False, False, False, False, False, True]
+    # 30 points au-dessus du plancher à 6,3 % par jour, la nuit n'usant rien : sous 20 % vendredi vers 20 h 30
+    assert cb["t"].startswith("2026-12-11T20:2") and cb["advise"].startswith("2026-12-11T20:00")
+    assert cb["reason"] == "sous 20 % vendredi soir"
+    assert [d["below"] for d in fc["days"]][:6] == [False, False, False, False, True, True]
     assert "6,3 % par jour" in fc["basis"]
     b = insights.brief(svc, now)
     assert b["tone"] == "ok" and b["title"] == "Tranquille jusqu'à vendredi soir."
@@ -97,7 +97,7 @@ def test_brief_en_charge_et_charge_terminee(svc):  # noqa: F811
 def test_preferences_de_la_voiture(svc):  # noqa: F811
     c = TestClient(create_app(svc, with_jobs=False))
     assert c.get("/api/prefs").json() == {"nickname": None, "paint": "titane", "visual": "photo",
-                                          "owned_since": None, "owned_km": None}
+                                          "owned_since": None, "owned_km": None, "prices_ht": False}
     r = c.post("/api/prefs", json={"nickname": "  La   Baleine ", "paint": "abysse", "visual": "dessin"}).json()
     assert (r["nickname"], r["paint"], r["visual"]) == ("La Baleine", "abysse", "dessin")
     assert c.post("/api/prefs", json={"paint": "fuchsia"}).status_code == 400

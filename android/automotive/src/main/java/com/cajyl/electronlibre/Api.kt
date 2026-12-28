@@ -15,7 +15,7 @@ data class CarState(
 
 data class ChargeInfo(
     val station: String?, val dc: Boolean?, val targetPct: Int?, val etaTarget: String?, val etaFull: String?,
-    val unplugBy: String?, val unplugReason: String?,
+    val unplugBy: String?, val unplugReason: String?, val status: String?, val speedLabel: String?,
 )
 
 data class Trip(val title: String, val depart: String?, val headline: String?, val verdict: String?)
@@ -29,8 +29,15 @@ data class Station(
     val id: String, val name: String, val address: String?, val lat: Double, val lon: Double, val distanceKm: Double?,
     val dc: Boolean, val maxKw: Double?, val free: Int?, val total: Int?, val eurKwh: Double?, val eur: Double?,
     val minutes: Int?, val reliability: Int?, val reliabilityLabel: String?, val reasons: List<String>,
-    val favoriteRank: Int?, val open: Boolean?, val hours: String?,
-)
+    val favoriteRank: Int?, val open: Boolean?, val hours: String?, val states: List<String> = emptyList(),
+) {
+    /** Ce qu'on sait des prises, en mots : une borne dont on ne sait rien le dit. */
+    fun stateText(): String = when {
+        states.isNotEmpty() && states.all { it == "hs" } -> "hors service"
+        states.any { it == "douteux" } -> "état à vérifier"
+        else -> Fmt.free(free, total) ?: "état inconnu"
+    }
+}
 
 /** Le client de l'API v1. Appels bloquants : à faire hors du fil principal. */
 object Api {
@@ -69,6 +76,7 @@ object Api {
         val brief = j.getJSONObject("brief")
         val ch = j.optJSONObject("charge")
         val trip = j.optJSONObject("next_trip")
+        Fmt.vat = j.optJSONObject("prices")?.takeIf { it.optBoolean("ht") }?.optDouble("vat_rate", 20.0) ?: 0.0
         return Glance(
             name = j.optString("name", "Ta voiture"),
             car = CarState(car.d("soc"), car.d("range_km"), car.b("plugged"), car.b("charging"), car.d("power_kw"),
@@ -76,7 +84,7 @@ object Api {
             limitPct = j.i("limit_pct"),
             charge = ch?.let {
                 ChargeInfo(it.s("station"), it.b("dc"), it.i("target_pct"), it.s("eta_target"), it.s("eta_full"),
-                    it.s("unplug_by"), it.s("unplug_reason"))
+                    it.s("unplug_by"), it.s("unplug_reason"), it.s("status"), it.s("speed_label"))
             },
             briefTitle = brief.optString("title"), briefDetail = brief.s("detail"), briefTone = brief.optString("tone", "ok"),
             nextTrip = trip?.let { Trip(it.optString("title"), it.s("depart"), it.s("headline"), it.s("verdict")) },
@@ -99,6 +107,7 @@ object Api {
                 reliabilityLabel = x.s("reliability_label"),
                 reasons = (0 until (reasons?.length() ?: 0)).map { reasons!!.getString(it) },
                 favoriteRank = x.i("favorite_rank"), open = x.b("open"), hours = x.s("hours"),
+                states = x.optJSONArray("plugs")?.let { p -> (0 until p.length()).mapNotNull { p.getJSONObject(it).s("state") } } ?: emptyList(),
             )
         }
     }

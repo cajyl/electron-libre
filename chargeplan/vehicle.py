@@ -11,12 +11,13 @@ Pour d'autres marques, il suffit d'ajouter une classe avec `async fetch() -> Veh
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
 import math
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -24,8 +25,34 @@ from .security import safe
 
 log = logging.getLogger(__name__)
 
-CHARGING_STATES = {1.0, 0.3}  # CHARGE_IN_PROGRESS, WAITING_FOR_CURRENT_CHARGE
+# Seul 1,0 veut dire que le courant passe. 0,3 (WAITING_FOR_CURRENT_CHARGE) était compté avec : le 22/12/2026, branchée sur
+# une borne qui ne donnait rien, la voiture était annoncée « en charge » partout.
+CHARGING_STATES = {1.0}  # CHARGE_IN_PROGRESS
+PLANNED = 0.1            # WAITING_FOR_A_PLANNED_CHARGE : charge programmée, la voiture attend son heure
+WAITING_STATES = {0.0, 0.3, 0.4}  # branchée sans courant : badge pas pris, borne muette, câble mal enclenché
 CHARGE_ENDED = 0.2  # ChargeState.CHARGE_ENDED (voir renault_api.kamereon.enums)
+
+
+# les bornes bidirectionnelles (V2G) ont leurs propres états : ramenés à ceux que tout le reste connaît
+V2G = {-1.6: 1.0, -1.3: 0.3}   # V2G_CHARGING_NORMAL, V2G_CHARGING_WAITING
+
+
+def _battery(b) -> "VehicleState":
+    """L'état de la batterie rendu par Renault (`battery-status`)."""
+    st = VehicleState(
+        ts=_now(), soc=b.batteryLevel, autonomy_km=b.batteryAutonomy, available_kwh=b.batteryAvailableEnergy,
+        plug=b.plugStatus, charge_state=V2G.get(b.chargingStatus, b.chargingStatus), power_kw=b.chargingInstantaneousPower,
+        battery_temp=b.batteryTemperature, data_ts=b.timestamp, charge_remaining_min=b.chargingRemainingTime)
+    if st.power_kw and st.power_kw > 400:   # selon les modèles, la puissance instantanée est en W ou en kW
+        st.power_kw = st.power_kw / 1000
+    return st
+
+
+BATTERY_FIELDS = ("soc", "autonomy_km", "available_kwh", "plug", "charge_state", "power_kw", "battery_temp", "data_ts",
+                  "charge_remaining_min")
+
+
+BY_HAND = "main"   # le % écrit par toi quand Renault se tait : ni un trajet, ni un séjour, ni une charge
 
 
 @dataclass
@@ -48,7 +75,7 @@ class VehicleState:
     hvac_ts: str | None = None  # heure de l'état de la clim, envoyé par la voiture à ses propres moments (8/12/2026)
     charge_remaining_min: float | None = None  # estimation de la voiture elle-même
     gps_ts: str | None = None  # heure du relevé GPS (la voiture l'envoie surtout en se garant)
-    source: str | None = None  # None : cloud du constructeur ; « voiture », « telephone » : envoyé par une appli (API v1)
+    source: str | None = None  # None : cloud du constructeur ; « voiture », « telephone » : une appli (API v1) ; BY_HAND
 
     @property
     def plugged(self) -> bool:
@@ -57,6 +84,11 @@ class VehicleState:
     @property
     def charging(self) -> bool:
         return self.charge_state in CHARGING_STATES
+
+    @property
+    def waiting(self) -> bool:
+        """Branchée, mais aucun courant (l'état inconnu, lui, ne dit rien)."""
+        return self.plugged and self.charge_state in WAITING_STATES
 
 
 def _now() -> str:
@@ -73,9 +105,56 @@ class VehicleAuthError(RuntimeError):
     """Jeton My Renault expiré ou refusé : il faut relancer `chargeplan renault-login`."""
 
 
+class VehicleDown(RuntimeError):
+    """Le service de connexion de Renault est en panne ou freine : rien à refaire de ton côté, ça passera."""
+
+
 class VehicleNotLinked(RuntimeError):
     """Compte du constructeur pas encore relié (pas de `data/renault.json`) : un état d'attente, pas une panne.
     Rien à compter ni à notifier ; `Service.health()` le dit dans les applis (revue d'usage du 16/12/2026)."""
+
+
+TIMEOUT_S = 20   # une réponse de Renault prend une à trois secondes ; sans borne, aiohttp attend cinq minutes
+
+
+def passing_error(e: BaseException) -> bool:
+    """Une panne d'un instant (réseau, serveur de Renault, quota), à réessayer, plutôt qu'un refus de la voiture."""
+    import aiohttp
+    from renault_api.kamereon import exceptions as k
+    if isinstance(e, aiohttp.ClientResponseError):
+        return e.status >= 500 or e.status in (408, 429)
+    if isinstance(e, k.KamereonResponseException):
+        return (e.error_code == "Invalid JSON"   # une page d'erreur à la place de la réponse
+                or isinstance(e, (k.InvalidUpstreamException, k.FailedForwardException, k.QuotaLimitException, k.UnauthorizedException)))
+    return isinstance(e, (VehicleDown, aiohttp.ClientError, asyncio.TimeoutError, OSError))
+
+
+def explain(e: BaseException) -> str:
+    """Ce qui s'est passé, en français et sans le texte brut de l'erreur : il cite l'adresse appelée, avec le compte Renault et
+    le numéro de série de la voiture (revue du 23/12/2026)."""
+    if isinstance(e, VehicleAuthError):
+        return "Renault demande de te reconnecter."
+    if isinstance(e, (ValueError, VehicleNotLinked)):
+        return safe(e)   # une phrase écrite par nous
+    if type(e).__name__ == "QuotaLimitException" or "quota" in str(e).lower():
+        return "Renault limite les demandes en ce moment."
+    if type(e).__name__ == "InsufficientBatteryLevelException":
+        return "La batterie est trop basse pour cette commande."
+    if type(e).__name__ == "PrivacyModeOnException":
+        return "La voiture est en mode privé : elle n'accepte rien à distance."
+    return "Renault ne répond pas pour l'instant." if passing_error(e) else "Renault a renvoyé une erreur."
+
+
+@dataclass
+class _Kept:
+    """Ce qui resservira d'une question à l'autre : l'accès de Renault, valable un quart d'heure, et la fiche de la voiture.
+    Redemandés à chaque fois, ils triplaient le nombre de demandes (revue du 23/12/2026)."""
+    login: str
+    store: object
+    details: object = None
+
+
+_KEPT: dict[tuple[str, str], _Kept] = {}
 
 
 def _write_secret(path: Path, data: dict) -> None:
@@ -117,6 +196,7 @@ class RenaultProvider:
         self.cred_path = Path(cred_path)
         self.locale = locale
         self.vin = vin
+        self.slowed = False   # Renault a refusé une demande secondaire pour quota pendant le dernier relevé
 
     def model_code(self) -> str | None:
         try:
@@ -136,10 +216,52 @@ class RenaultProvider:
     def supports_horn(self) -> bool:   # klaxon et feux (« Retrouver »)
         return self.endpoint_status("actions/horn-start") == "ok"
 
+    def relink(self) -> str:
+        """La commande qui reconnecte ce compte (celle de la voiture qui porte la connexion)."""
+        folder = self._account_path().parent
+        car = f" --voiture {folder.name}" if folder.parent.name == "voitures" else ""
+        return commande("renault-login" + car)
+
+    def linked(self) -> bool:
+        return self.cred_path.exists()
+
+    def borrowed(self) -> bool:
+        """Une voiture de plus sur un compte déjà relié : elle se sert de la connexion de l'autre."""
+        return self._account_path() != self.cred_path
+
+    def _account_path(self) -> Path:
+        """Le fichier qui porte la connexion au compte : une seule par compte, son jeton change de temps en temps."""
+        try:
+            other = json.loads(self.cred_path.read_text()).get("account_file")
+        except (OSError, ValueError):
+            other = None
+        return (self.cred_path.parent / other).resolve() if other else self.cred_path
+
     def _load(self) -> dict:
-        if not self.cred_path.exists():
-            raise VehicleNotLinked(f"Compte Renault pas encore relié : lance {commande('renault-login')}.")
-        return json.loads(self.cred_path.read_text())
+        path = self._account_path()
+        if not self.cred_path.exists() or not path.exists():
+            raise VehicleNotLinked(f"Compte Renault pas encore relié : lance {self.relink()}.")
+        mine = json.loads(self.cred_path.read_text())
+        return mine if path == self.cred_path else {**json.loads(path.read_text()), **mine}
+
+    def credentials(self) -> dict:
+        return self._load()
+
+    def _save_token(self, token: str) -> None:
+        path = self._account_path()
+        _write_secret(path, {**json.loads(path.read_text()), "login_token": token})
+
+    async def account_cars(self) -> list[dict]:
+        """Toutes les voitures du compte relié (sans nouvelle connexion)."""
+        import aiohttp
+        from renault_api.renault_client import RenaultClient
+        cred = self._load()
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as ws:
+            client = RenaultClient(websession=ws, locale=cred.get("locale", self.locale))
+            client.session.set_login_token(cred["login_token"])
+            if cred.get("device_ids"):
+                client.session.set_device_ids(cred["device_ids"])
+            return await _cars_of(client)
 
     async def login(self, email: str, password: str, ask_code=None, choose_email=None, choose_vehicle=None,
                     known_models=None) -> dict:
@@ -157,7 +279,7 @@ class RenaultProvider:
         from renault_api.renault_client import RenaultClient
 
         previous = json.loads(self.cred_path.read_text()) if self.cred_path.exists() else {}
-        async with aiohttp.ClientSession() as ws:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as ws:
             client = RenaultClient(websession=ws, locale=self.locale)
             if previous.get("device_ids"):
                 client.session.set_device_ids(previous["device_ids"])
@@ -166,7 +288,7 @@ class RenaultProvider:
             except PendingTwoFactorAuthenticationException:
                 if ask_code is None:
                     raise RuntimeError("My Renault demande un code reçu par e-mail : lance la connexion "
-                                       f"dans un terminal, {commande('renault-login')}.") from None
+                                       f"dans un terminal, {self.relink()}.") from None
                 emails = await client.session.get_two_factor_auth_emails()
                 email_id = None
                 if len(emails) > 1:
@@ -181,16 +303,7 @@ class RenaultProvider:
                             raise RuntimeError("code refusé trois fois, recommence plus tard") from None
             token = client.session.login_token
             device_ids = dict(client.session.device_ids)
-            accounts = await client.get_api_accounts()
-            cars = []
-            for acc in accounts:
-                vehicles = await acc.get_vehicles()
-                for link in vehicles.vehicleLinks or []:
-                    det = link.vehicleDetails
-                    cars.append({"account_id": acc.account_id, "vin": link.vin,
-                                 "model": det.get_model_label() if det else None,
-                                 "model_code": det.get_model_code() if det else None})
-            chosen = pick_vehicle(cars, self.vin, previous.get("vin"), known_models, choose_vehicle)
+            chosen = pick_vehicle(await _cars_of(client), self.vin, previous.get("vin"), known_models, choose_vehicle)
         data = {"login_token": token, "account_id": chosen["account_id"], "vin": chosen["vin"],
                 "model": chosen["model"], "model_code": chosen["model_code"], "locale": self.locale,
                 "device_ids": device_ids, "login_ts": _now()}
@@ -198,69 +311,89 @@ class RenaultProvider:
         return data
 
     async def fetch(self) -> VehicleState:
-        import aiohttp
-        from renault_api.exceptions import NotAuthenticatedException
-        from renault_api.gigya.exceptions import GigyaException
-
-        cred = self._load()
-        try:
-            async with aiohttp.ClientSession() as ws:
-                vehicle, client = await self._vehicle(ws, cred, with_client=True)
-                b = await vehicle.get_battery_status()
-                st = VehicleState(
-                    ts=_now(), soc=b.batteryLevel, autonomy_km=b.batteryAutonomy,
-                    available_kwh=b.batteryAvailableEnergy, plug=b.plugStatus, charge_state=b.chargingStatus,
-                    power_kw=b.chargingInstantaneousPower, battery_temp=b.batteryTemperature, data_ts=b.timestamp,
-                    charge_remaining_min=b.chargingRemainingTime,
-                )
-                # Selon les modèles, la puissance instantanée est en W ou en kW.
-                if st.power_kw and st.power_kw > 400:
-                    st.power_kw = st.power_kw / 1000
-                for name, fn in (("cockpit", vehicle.get_cockpit), ("location", vehicle.get_location),
-                                 ("hvac", vehicle.get_hvac_status)):
+        async with self._car() as vehicle:
+            st = _battery(await vehicle.get_battery_status())
+            for name, fn in (("cockpit", vehicle.get_cockpit), ("location", vehicle.get_location),
+                             ("hvac", vehicle.get_hvac_status)):
+                try:
                     try:
-                        try:
-                            d = await fn()
-                        except Exception:  # noqa: BLE001  (échecs passagers vus le 6/12/2026 : un second essai)
-                            await asyncio.sleep(1.5)
-                            d = await fn()
-                        if name == "cockpit":
-                            st.mileage_km = d.totalMileage
-                        elif name == "location":
-                            st.lat, st.lon, st.gps_ts = d.gpsLatitude, d.gpsLongitude, d.lastUpdateTime
-                        else:
-                            st.outside_temp, st.inside_temp = d.externalTemperature, d.internalTemperature
-                            st.hvac_status = d.hvacStatus
-                            st.hvac_ts = getattr(d, "lastUpdateTime", None)
-                    except Exception as e:  # noqa: BLE001
-                        log.info("%s indisponible : %s", name, safe(e))
-                # Le jeton peut avoir été renouvelé
-                new_token = client.session.login_token
-                if new_token and new_token != cred["login_token"]:
-                    cred["login_token"] = new_token
-                    _write_secret(self.cred_path, cred)
-        except (NotAuthenticatedException, GigyaException) as e:
-            raise VehicleAuthError(f"My Renault refuse le jeton ({safe(e)}) : relance "
-                                   f"{commande('renault-login')}") from e
+                        d = await fn()
+                    except Exception as e:  # noqa: BLE001  (échecs passagers vus le 6/12/2026 : un second essai)
+                        if type(e).__name__ == "QuotaLimitException":
+                            self.slowed = True   # Renault freine : on garde la batterie, et on n'insiste pas
+                            break
+                        await asyncio.sleep(1.5)
+                        d = await fn()
+                    if name == "cockpit":
+                        st.mileage_km = d.totalMileage
+                    elif name == "location":
+                        st.lat, st.lon, st.gps_ts = d.gpsLatitude, d.gpsLongitude, d.lastUpdateTime
+                    else:
+                        st.outside_temp, st.inside_temp = d.externalTemperature, d.internalTemperature
+                        st.hvac_status = d.hvacStatus
+                        st.hvac_ts = getattr(d, "lastUpdateTime", None)
+                except Exception as e:  # noqa: BLE001
+                    log.info("%s indisponible : %s", name, safe(e))
         return st
 
-    async def _vehicle(self, ws, cred: dict | None = None, with_client: bool = False):
+    async def peek(self) -> VehicleState:
+        """La petite question : la batterie seule (%, branchée, état de charge), une demande au lieu de quatre."""
+        async with self._car() as vehicle:
+            return _battery(await vehicle.get_battery_status())
+
+    @contextlib.asynccontextmanager
+    async def _car(self):
+        """La voiture chez Renault, prête à répondre. L'accès et la fiche resservent d'un appel à l'autre ; chaque demande est
+        bornée dans le temps ; une erreur de connexion sort triée (`_login_error`)."""
+        import aiohttp
+        from renault_api.credential_store import CredentialStore
+        from renault_api.exceptions import NotAuthenticatedException
+        from renault_api.gigya.exceptions import GigyaException
+        from renault_api.kamereon.exceptions import UnauthorizedException
         from renault_api.renault_client import RenaultClient
-        cred = cred or self._load()
-        client = RenaultClient(websession=ws, locale=cred.get("locale", self.locale))
-        client.session.set_login_token(cred["login_token"])
-        if cred.get("device_ids"):
-            client.session.set_device_ids(cred["device_ids"])
-        account = await client.get_api_account(cred["account_id"])
-        vehicle = await account.get_api_vehicle(cred["vin"])
-        return (vehicle, client) if with_client else vehicle
+        from renault_api.renault_vehicle import RenaultVehicle
+        cred = self._load()
+        spot = (str(self._account_path()), cred["vin"])
+        kept = _KEPT.get(spot)
+        fresh = kept is None or kept.login != cred["login_token"]
+        if fresh:
+            kept = _KEPT[spot] = _Kept(cred["login_token"], CredentialStore())
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as ws:
+            client = RenaultClient(websession=ws, locale=cred.get("locale", self.locale), credential_store=kept.store)
+            if fresh:
+                client.session.set_login_token(cred["login_token"])   # efface l'accès gardé : seulement s'il a changé
+                if cred.get("device_ids"):
+                    client.session.set_device_ids(cred["device_ids"])
+            vehicle = RenaultVehicle(cred["account_id"], cred["vin"], session=client.session, vehicle_details=kept.details)
+            try:
+                yield vehicle
+            except (NotAuthenticatedException, GigyaException) as e:
+                _KEPT.pop(spot, None)
+                raise self._login_error(e) from e
+            except UnauthorizedException:
+                _KEPT.pop(spot, None)   # accès révoqué avant l'heure : l'essai suivant en redemande un
+                raise
+            kept.details = vehicle._vehicle_details
+            token = client.session.login_token   # peut avoir été renouvelé
+            if token and token != cred["login_token"]:
+                kept.login = token
+                self._save_token(token)
+
+    def _login_error(self, e: Exception) -> Exception:
+        """Ce que dit vraiment une erreur du service de connexion (Gigya). renault-api les annonce toutes comme « connexion
+        expirée » : une panne de Renault faisait demander une reconnexion pour rien (revue du 23/12/2026)."""
+        code = getattr(e, "error_code", None) or getattr(e.__cause__, "error_code", None)
+        if code == 403048:
+            return VehicleDown("quota de demandes atteint au service de connexion de Renault")
+        if code is not None and code not in (403005, 403013):
+            return VehicleDown(f"service de connexion de Renault en panne (erreur {code})")
+        return VehicleAuthError(f"My Renault refuse le jeton ({safe(e)}) : relance {self.relink()}")
 
     async def details(self) -> dict:
         """Fiche du véhicule chez Renault : plaque, numéro de série, modèle, dates, et les rendus officiels de la
         voiture exacte (configuration, peinture, jantes), plusieurs angles (vérifié le 7/12/2026)."""
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
+            v._vehicle_details = None   # la vraie fiche, pas celle gardée pour connaître le modèle
             raw = (await v.get_details()).raw_data
         views = {}
         for a in raw.get("assets") or []:
@@ -279,11 +412,9 @@ class RenaultProvider:
 
     async def charges(self, days: int = 180) -> list[dict]:
         """Historique des charges vu par la voiture (6 mois glissants chez Renault, vérifié le 6/12/2026)."""
-        import aiohttp
         out: list[dict] = []
         end = datetime.now(timezone.utc)
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             while days > 0:
                 span = min(90, days)
                 start = end - timedelta(days=span)
@@ -309,17 +440,13 @@ class RenaultProvider:
         return _endpoint_status(code, endpoint)
 
     async def get_limit(self) -> int | None:
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             return (await v.get_battery_soc()).socTarget
 
     async def set_limit(self, target: float) -> int:
         """Règle la limite de charge de la voiture (55 à 100 %, par pas de 5). Garde le minimum actuel."""
-        import aiohttp
         t = int(min(100, max(55, math.ceil(target / 5.0) * 5)))
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             try:
                 soc_min = (await v.get_battery_soc()).socMin or 15
             except Exception:  # noqa: BLE001
@@ -327,33 +454,34 @@ class RenaultProvider:
             await v.set_battery_soc(min=int(soc_min), target=t)
         return t
 
-
     async def hvac_start(self, temperature: float = 21.0) -> None:
         """Lance la clim (chauffe ou refroidit l'habitacle jusqu'à `temperature`). Durée avant arrêt seul : non mesurée."""
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             await v.set_ac_start(temperature=temperature)
 
     async def hvac_stop(self) -> None:
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             await v.set_ac_stop()
 
     async def lights(self) -> None:
         """Fait clignoter les feux, pour retrouver la voiture (Renault « lights-start »)."""
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             await v.start_lights()
 
     async def horn(self) -> None:
         """Klaxonne, pour retrouver la voiture (Renault « horn-start »)."""
-        import aiohttp
-        async with aiohttp.ClientSession() as ws:
-            v = await self._vehicle(ws)
+        async with self._car() as v:
             await v.start_horn()
+
+
+async def _cars_of(client) -> list[dict]:
+    cars = []
+    for acc in await client.get_api_accounts():
+        for link in (await acc.get_vehicles()).vehicleLinks or []:
+            det = link.vehicleDetails
+            cars.append({"account_id": acc.account_id, "vin": link.vin, "model": det.get_model_label() if det else None,
+                         "model_code": det.get_model_code() if det else None})
+    return cars
 
 
 def pick_vehicle(cars: list[dict], vin: str | None = None, previous_vin: str | None = None,
@@ -417,14 +545,22 @@ def store_state(con, st: VehicleState) -> None:
     con.commit()
 
 
+_FIELDS = {f.name for f in fields(VehicleState)}
+
+
+def state_of(row) -> VehicleState:
+    """Un relevé lu dans la base : une colonne qu'une version plus récente aurait ajoutée est ignorée (retour en arrière)."""
+    return VehicleState(**{k: row[k] for k in row.keys() if k in _FIELDS})
+
+
 def latest_state(con) -> VehicleState | None:
     r = con.execute("SELECT * FROM vehicle_state ORDER BY ts DESC LIMIT 1").fetchone()
-    return VehicleState(**dict(r)) if r else None
+    return state_of(r) if r else None
 
 
-def history(con, hours: float = 48) -> list[VehicleState]:
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    return [VehicleState(**dict(r)) for r in
+def history(con, hours: float = 48, now: datetime | None = None) -> list[VehicleState]:
+    since = ((now or datetime.now(timezone.utc)).astimezone(timezone.utc) - timedelta(hours=hours)).isoformat()
+    return [state_of(r) for r in
             con.execute("SELECT * FROM vehicle_state WHERE ts >= ? ORDER BY ts", (since,))]
 
 

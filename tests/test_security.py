@@ -125,7 +125,7 @@ def test_un_joker_n_annule_pas_tous_les_rappels(svc):  # noqa: F811
     notify.schedule(svc.con, "soir:a", datetime.now(timezone.utc), "A", "a", 3)
     notify.schedule(svc.con, "hvac:b", datetime.now(timezone.utc), "B", "b", 3)
     c = TestClient(create_app(svc, with_jobs=False))
-    assert c.post("/api/comfort/skip?key=%25").status_code == 200
+    assert c.post("/api/comfort/skip?key=%25").status_code == 404   # aucun rappel de ce nom
     assert {r["key"] for r in notify.pending(svc.con)} >= {"soir:a", "hvac:b"}
 
 

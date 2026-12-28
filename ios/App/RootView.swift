@@ -3,17 +3,30 @@ import SwiftUI
 /// Les cinq onglets, comme l'appli web : un sujet par onglet, le reste dans Plus (découpage du 7/12/2026).
 enum AppTab: String {
     case voiture, bornes, trajets, bilan, plus
+
+    /// L'onglet d'ouverture. Captures du simulateur : `simctl launch … -ouvrirOnglet bilan` l'ouvre dès la première image,
+    /// comme iOS quand il rouvre l'appli sur l'onglet d'avant.
+    static var first: AppTab {
+        #if DEBUG
+        if let t = UserDefaults.standard.string(forKey: "ouvrirOnglet").flatMap(AppTab.init(rawValue:)) { return t }
+        #endif
+        return .voiture
+    }
 }
 
 struct RootView: View {
     @Environment(Store.self) private var store
-    @SceneStorage("onglet") private var tab: AppTab = .voiture
+    @SceneStorage("onglet") private var tab: AppTab = .first
     @State private var showCharge = false
 
     var body: some View {
         @Bindable var store = store
-        tabs
-            .onChange(of: store.goTo) { _, t in  // une ligne du tableau de bord ouvre son onglet
+        ZStack {
+            // à plusieurs voitures, le garage d'abord ; les onglets ne gardent rien d'une voiture à l'autre (`id`)
+            if store.garage { GarageView().transition(.opacity) } else { tabs.transition(.opacity) }
+        }
+        .animation(.snappy, value: store.garage)
+            .onChange(of: store.goTo, initial: true) { _, t in  // une ligne du tableau de bord, ou un message touché appli fermée
                 if let t { tab = t; store.goTo = nil }
             }
             #if DEBUG
@@ -22,7 +35,7 @@ struct RootView: View {
                 if let t = UserDefaults.standard.string(forKey: "ouvrirOnglet").flatMap(AppTab.init(rawValue:)) { tab = t }
             }
             #endif
-            .overlay(alignment: .top) { Toast() }
+            .onChange(of: store.toast, initial: true) { _, t in ToastWindow.shared.show(t) }
             .sheet(isPresented: $showCharge) {
                 ChargeSheet().environment(store)
                     .presentationDetents([.medium, .large])
@@ -58,8 +71,8 @@ struct RootView: View {
     }
 
     private var pairMessage: String {
-        let current = URL(string: Server.url)?.host()
-        if !Server.isDemo, let current, store.configured, current != URL(string: store.pendingPair?.server ?? "")?.host() {
+        let current = URL(string: Server.linkedURL)?.host()
+        if let current, store.configured, current != URL(string: store.pendingPair?.server ?? "")?.host() {
             return "Il remplacera ton serveur actuel (\(current)). Ne relie que ton propre serveur."
         }
         return "Ne relie que ton propre serveur : il recevra les commandes de cet iPhone."
@@ -70,11 +83,11 @@ struct RootView: View {
 
     @ViewBuilder private var tabs: some View {
         let view = TabView(selection: $tab) {
-            Tab("Voiture", systemImage: "car.side", value: AppTab.voiture) { HomeView() }
-            Tab("Bornes", systemImage: "ev.charger", value: AppTab.bornes) { ChargersView() }
-            Tab("Trajets", systemImage: "point.topleft.down.to.point.bottomright.curvepath", value: AppTab.trajets) { TripsView() }
-            Tab("Bilan", systemImage: "chart.bar", value: AppTab.bilan) { BilanView() }
-            Tab("Plus", systemImage: "ellipsis", value: AppTab.plus) { MoreView() }
+            Tab("Voiture", systemImage: "car.side", value: AppTab.voiture) { HomeView().id(store.screen) }
+            Tab("Bornes", systemImage: "ev.charger", value: AppTab.bornes) { ChargersView().id(store.screen) }
+            Tab("Trajets", systemImage: "point.topleft.down.to.point.bottomright.curvepath", value: AppTab.trajets) { TripsView().id(store.car) }
+            Tab("Bilan", systemImage: "chart.bar", value: AppTab.bilan) { BilanView().id(store.screen) }
+            Tab("Plus", systemImage: "ellipsis", value: AppTab.plus) { MoreView().id(store.car) }
         }
         if #available(iOS 26.1, *) {
             view
@@ -101,23 +114,26 @@ struct ChargeBand: View {
 
     var body: some View {
         if let g = store.glance {
-            let c = g.charge
+            let c = g.charge, phase = g.phase(at: store.now) ?? .plugged
             Button(action: open) {
                 HStack(spacing: 12) {
-                    Image(systemName: "bolt.fill")
+                    Image(systemName: phase.symbol)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(phase == .charging ? .white : phase.color)
                         .frame(width: 30, height: 30)
                         .background {
-                            if g.car.charging == true { NeonDisc() } else { Circle().fill(Look.plate2) }
+                            if phase == .charging { NeonDisc() } else { Circle().fill(Look.plate2) }
                         }
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(Fmt.num(g.car.soc)) %").font(.subheadline.weight(.semibold)).monospacedDigit()
-                        Text(Status.line(g).0).font(.caption).foregroundStyle(Look.text2).lineLimit(1)
+                        Text(Status.line(g, at: store.now).0).font(.caption).foregroundStyle(Look.text2).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if g.car.charging == true, let p = g.car.power_kw {
-                        Text("\(Fmt.num(p, p < 10 ? 1 : 0)) kW").font(.callout.weight(.medium)).monospacedDigit()
+                    if phase == .silent {
+                        EmptyView()  // la vitesse d'avant n'est plus une vitesse
+                    } else if let v = c?.speedText ?? (phase == .charging ? g.car.power_kw.map(Glance.Charge.kw) : nil) {
+                        Text(v).font(.callout.weight(.medium)).monospacedDigit()
+                            .foregroundStyle(c?.stuck == true || c?.speed_tone == "bad" ? Look.red : .primary)
                     } else if let t = c?.target_pct {
                         Text("\(t) %").font(.callout).foregroundStyle(Look.text2)
                     }
@@ -126,7 +142,7 @@ struct ChargeBand: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Charge en cours, \(Fmt.num(g.car.soc)) %. Ouvrir le détail.")
+            .accessibilityLabel("\(phase.title), \(Fmt.num(g.car.soc)) %. Ouvrir le détail.")
         }
     }
 }
@@ -140,14 +156,24 @@ struct ChargeSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let g = store.glance, let c = g.charge {
+                        let phase = g.phase(at: store.now)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             DisplayNumber(value: Fmt.num(g.car.soc), unit: "%")
                             Spacer()
-                            if let p = g.car.power_kw, g.car.charging == true {
-                                Text("\(Fmt.num(p, p < 10 ? 1 : 0)) kW").font(.title2.weight(.light)).monospacedDigit()
+                            if phase != .silent, let v = c.speedText ?? (phase == .charging ? g.car.power_kw.map(Glance.Charge.kw) : nil) {
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(v).font(.title2.weight(.light)).monospacedDigit()
+                                        .foregroundStyle(c.stuck || c.speed_tone == "bad" ? Look.red : .primary)
+                                    if let n = c.speedNote { Text(n).font(.footnote).foregroundStyle(Look.text2).multilineTextAlignment(.trailing) }
+                                }
+                            } else if let phase {
+                                Image(systemName: phase.symbol).font(.title2).foregroundStyle(phase.light)
                             }
                         }
-                        LightLine(soc: g.car.soc, height: 5)
+                        if let d = Fmt.date(c.seen) {
+                            Text("Dernière nouvelle de la voiture \(Fmt.moment(d, at: store.now))").font(.footnote).foregroundStyle(Look.text2)
+                        }
+                        LightLine(soc: g.car.soc, height: 5, charging: phase == .charging)
                         ChargeCard(c: c, soc: g.car.soc, power: nil)
                         UnplugReminder(c: c)
                         ChargeCurveCard()
@@ -157,7 +183,7 @@ struct ChargeSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle(store.glance?.car.charging == true ? "Charge en cours" : "Branchée")
+            .navigationTitle(store.glance?.phase().map { $0 == .charging ? "Charge en cours" : $0.title } ?? "Branchée")
             .navigationBarTitleDisplayMode(.inline)
         }
     }

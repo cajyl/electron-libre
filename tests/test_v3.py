@@ -61,7 +61,7 @@ def test_depart_programme_puis_lance(svc, car):  # noqa: F811
     assert asyncio.run(comfort.run_due(svc, due - timedelta(minutes=1))) == []
     assert asyncio.run(comfort.run_due(svc, due + timedelta(minutes=1))) == [acts[0]["key"]]
     assert car.hvac == [21]
-    assert any("Habitacle en route" in t for t, *_ in svc.sent)
+    assert any("Chauffage lancé pour Boulot" in t for t, *_ in svc.sent)
 
 
 def test_pas_cette_fois_et_temps_doux(svc, car):  # noqa: F811
@@ -148,6 +148,7 @@ def test_tarif_saisi_depuis_la_carte_et_bilan(svc):  # noqa: F811
 
 
 def test_bilan_envoye_le_1er_une_seule_fois(svc):  # noqa: F811
+    svc.con.execute("INSERT INTO charge_history(start_ts,end_ts,kwh,minutes) VALUES ('2026-12-05T10:00:00Z','2026-12-05T12:00:00Z',10,120)")
     first = datetime(2027, 1, 1, 9, 30, tzinfo=P)
     assert monthly.maybe_send(svc, first) == "envoyé"
     assert monthly.maybe_send(svc, first + timedelta(hours=1)) == "déjà envoyé"

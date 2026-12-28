@@ -81,11 +81,11 @@ struct PlacesPage: View {
 
     private func reload() { Task { await load() } }
     private func load() async {
-        do { places = try await API().places(); error = nil } catch { self.error = error.localizedDescription }
+        do { places = try await API().places(); error = nil } catch { self.error = error.shown }
     }
     private func remove(_ p: Place) async {
         places?.removeAll { $0.name == p.name }
-        do { try await API().deletePlace(p.name) } catch { self.error = error.localizedDescription }
+        do { try await API().deletePlace(p.name) } catch { self.error = error.shown }
         await load()
     }
 }
@@ -147,7 +147,7 @@ private struct PlaceSheet: View {
     private func run(_ act: () async throws -> Void) async {
         busy = true
         defer { busy = false }
-        do { try await act(); dismiss() } catch { self.error = error.localizedDescription }
+        do { try await act(); dismiss() } catch { self.error = error.shown }
     }
 }
 
@@ -181,11 +181,11 @@ struct TariffsPage: View {
     }
 
     private func load() async {
-        do { tariffs = try await API().myTariffs(); error = nil } catch { self.error = error.localizedDescription }
+        do { tariffs = try await API().myTariffs(); error = nil } catch { self.error = error.shown }
     }
     private func remove(_ t: MyTariff) async {
         tariffs?.removeAll { $0.id == t.id }
-        do { try await API().setTariff(t.id_station, name: t.name, nil) } catch { self.error = error.localizedDescription }
+        do { try await API().setTariff(t.id_station, name: t.name, nil) } catch { self.error = error.shown }
         await load()
     }
 }
@@ -213,8 +213,8 @@ struct TariffSheet: View {
             Form {
                 if let error { Section { Notice(text: error) } }
                 Section {
-                    AmountRow(title: "Prix du kWh", unit: "€", text: $kwh, first: loaded && cur == nil)
-                    AmountRow(title: "Prix à la minute", unit: "€", text: $minute)
+                    AmountRow(title: "Prix du kWh", unit: Prices.typed, text: $kwh, first: loaded && cur == nil)
+                    AmountRow(title: "Prix à la minute", unit: Prices.typed, text: $minute)
                     if !minute.isEmpty {
                         Toggle("Seulement à certaines heures", isOn: $windowed.animation())
                         if windowed {
@@ -222,10 +222,10 @@ struct TariffSheet: View {
                             DatePicker("À", selection: $to, displayedComponents: .hourAndMinute)
                         }
                     }
-                    AmountRow(title: "Forfait par charge", unit: "€", text: $session)
-                } header: { Text(name) } footer: { Text("Recopie ce qu'affiche la borne ou son appli, et laisse vide ce qu'elle ne facture pas.") }
+                    AmountRow(title: "Forfait par charge", unit: Prices.typed, text: $session)
+                } header: { Text(name) } footer: { Text("Recopie ce qu'affiche la borne ou son appli, et laisse vide ce qu'elle ne facture pas." + (Prices.ht ? " Recopie les prix TTC : l'appli retire la TVA." : "")) }
                 Section {
-                    AmountRow(title: "Occupation, la minute", unit: "€", text: $idle)
+                    AmountRow(title: "Occupation, la minute", unit: Prices.typed, text: $idle)
                 } footer: { Text("Ce que la borne facture quand la voiture reste branchée une fois chargée.") }
                 if cur != nil {
                     Section { Button("Supprimer mon tarif", role: .destructive) { Task { await store(nil) } } }
@@ -266,13 +266,13 @@ struct TariffSheet: View {
             session = Amount.text(cur?.session_eur); idle = Amount.text(cur?.idle_eur_min)
             if let f = cur?.time_from, let t = cur?.time_to { windowed = true; from = Clock.time(f); to = Clock.time(t) }
             loaded = true
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 
     private func store(_ t: Tariff?) async {
         busy = true
         defer { busy = false }
-        do { try await API().setTariff(station, name: name, t); saved(t); dismiss() } catch { self.error = error.localizedDescription }
+        do { try await API().setTariff(station, name: name, t); saved(t); dismiss() } catch { self.error = error.shown }
     }
 }
 
@@ -286,6 +286,7 @@ struct ParkingPage: View {
     @State private var paying = false
     @State private var pickingDay = false
     @State private var hour = Clock.time("19:00")
+    @State private var turning: Task<Void, Never>?
 
     private var notif: Notif? { store.notifs?.first { $0.kind == "stationnement" } }
 
@@ -375,7 +376,15 @@ struct ParkingPage: View {
                 }
             }
             DatePicker("Heure", selection: $hour, displayedComponents: .hourAndMinute)
-                .onChange(of: hour) { _, h in if Clock.hm(h) != pk?.settings.hour { rule { $0.hour = Clock.hm(h) } } }
+                .onChange(of: hour) { _, h in
+                    // la roue s'arrête souvent en chemin : on n'enregistre que l'heure où elle reste
+                    turning?.cancel()
+                    guard Clock.hm(h) != pk?.settings.hour else { return }
+                    turning = Task {
+                        try? await Task.sleep(for: .seconds(0.8))
+                        if !Task.isCancelled { rule { $0.hour = Clock.hm(h) } }
+                    }
+                }
             Toggle(isOn: Binding(get: { p.settings.daily }, set: { v in rule { $0.daily = v } })) {
                 TwoLines("Tous les jours", "Jusqu'au renouvellement noté, même après la fin")
             }
@@ -386,24 +395,31 @@ struct ParkingPage: View {
     private func snooze(_ q: String) { Task { await act { try await API().parking("snooze?" + q) } } }
 
     private func act(_ go: () async throws -> Parking) async {
-        do { pk = try await go(); error = nil } catch { self.error = error.localizedDescription }
+        do { pk = try await go(); error = nil } catch { self.error = error.shown }
     }
 
     private func rule(_ change: (inout Parking.Settings) -> Void) {
-        guard var s = pk?.settings else { return }
+        guard let old = pk?.settings else { return }
+        var s = old
         change(&s)
         pk?.settings = s
         Task {
             do {
                 try await API().setParkingRule(["lead_days": s.lead_days, "hour": s.hour, "daily": s.daily])
                 if !Server.isDemo { pk = try await API().parking() }  // le prochain rappel a pu bouger
-            } catch { self.error = error.localizedDescription }
+                error = nil
+            } catch {
+                pk?.settings = old
+                hour = Clock.time(old.hour)
+                self.error = error.shown
+            }
         }
     }
 
     private func toggle(_ on: Bool) async {
-        if let i = store.notifs?.firstIndex(where: { $0.kind == "stationnement" }) { store.notifs?[i].on = on }
-        do { store.notifs = try await API().setNotification("stationnement", on) } catch { self.error = error.localizedDescription }
+        let show = { (v: Bool) in if let i = store.notifs?.firstIndex(where: { $0.kind == "stationnement" }) { store.notifs?[i].on = v } }
+        show(on)
+        do { store.notifs = try await API().setNotification("stationnement", on); error = nil } catch { show(!on); self.error = error.shown }
     }
 
     private func load() async {
@@ -467,7 +483,7 @@ struct CarPage: View {
     var body: some View {
         List {
             Section {
-                CarPicture(plugged: false, charging: false)
+                CarPicture()
                     .padding(.horizontal, 8)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
@@ -531,6 +547,8 @@ struct CarPage: View {
                 }
             }
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(k), \(copied == k ? "copié" : v)")
         }
         .buttonStyle(.plain)
         .accessibilityHint("Copie dans le presse-papiers")
@@ -556,7 +574,7 @@ struct CarPage: View {
     }
 
     private func load() async {
-        do { fill(try await API().prefs()); info = try await API().carInfo(); error = nil } catch { self.error = error.localizedDescription }
+        do { fill(try await API().prefs()); info = try await API().carInfo(); error = nil } catch { self.error = error.shown }
     }
 
     private func save() async {
@@ -567,13 +585,13 @@ struct CarPage: View {
                                           km: known ? Amount.parse(km) : nil))
             store.toast = "C'est noté"
             await store.refresh()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.shown }
     }
 
     private func sync() async {
         busy = true
         defer { busy = false }
-        do { info = try await API().carInfo(refresh: true); store.toast = "Fiche de la voiture à jour" } catch { self.error = error.localizedDescription }
+        do { info = try await API().carInfo(refresh: true); store.toast = "Fiche de la voiture à jour" } catch { self.error = error.shown }
     }
 
     static func day(_ d: Date) -> String { d.formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "fr_FR"))) }

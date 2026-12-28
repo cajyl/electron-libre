@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from urllib.parse import quote
 
-from . import db, hours
-from .energy import quand
-from .pricing import (NetworkRule, SimplePrice, Tariff, estimate_cost, match_rule, parse_structured,
-                      parse_tarification, rule_price, rule_tariff, tariff_from_rows, tariff_to_simple)
+from . import db, hours, irve, money, observatory, offers
+from .energy import heure, quand
+from .pricing import (NetworkRule, SimplePrice, Tariff, congestion_note, estimate_cost, for_power, idle_note, match_rule, parse_structured,
+                      parse_tarification, rates_at, rule_price, rule_tariff, tariff_from_rows, tariff_to_simple, with_grace)
 from .profiles import VehicleProfile
 from .reliability import score_station
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -40,9 +45,17 @@ def haversine_km(lat1, lon1, lat2, lon2) -> float:
 
 
 def _dyn_rows(con, id_station: str) -> list[dict]:
-    return [dict(r) for r in con.execute(
+    """L'état publié de chaque point. Une prise signalée en panne n'y est ni en service ni libre, quoi que l'opérateur en
+    dise (`reported` : quand ; `published` : ce qu'il en dit ; `alike` : combien de points de ce type, muets compris)."""
+    rows = [dict(r) for r in con.execute(
         "SELECT d.*, p.dc AS pdc_dc FROM pdc p JOIN dyn d ON d.id_pdc = p.id_pdc WHERE p.id_station=?",
         (id_station,))]
+    dead = observatory.broken(con, id_station) if rows else {}
+    for r in rows:
+        if r["id_pdc"] in dead:
+            alike = con.execute("SELECT COUNT(*) FROM pdc WHERE id_station=? AND dc=?", (id_station, r["pdc_dc"])).fetchone()[0]
+            r.update(published=r["etat"], etat="signale", occupation="", reported=dead[r["id_pdc"]], alike=alike)
+    return rows
 
 
 # ---- nom lisible ------------------------------------------------------------------
@@ -125,10 +138,13 @@ def _tariff(con, tarif_ids_json: str | None):
         ids = []
     for tid in ids:
         rows = [dict(r) for r in con.execute(
-            "SELECT tarif_id, element_index, restrictions, components AS price_components, min_price, max_price "
+            "SELECT tarif_id, element_index, restrictions, components AS price_components, min_price, max_price, updated "
             "FROM tariff WHERE tarif_id=? ORDER BY element_index", (tid,))]
         if rows:
-            return tariff_from_rows(rows)
+            try:
+                return tariff_from_rows(rows)
+            except (ValueError, TypeError, OverflowError, RecursionError) as e:   # un tarif illisible : cette borne sans prix, les autres intactes
+                log.debug("tarif %s écarté : %s", tid, e)
     return None
 
 
@@ -142,9 +158,30 @@ def _type_tariff(con, id_station: str | None, dc: bool):
     """Tarif publié pour les points du bon type (AC ou DC), le plus puissant d'abord."""
     if not id_station:
         return None
-    r = con.execute("SELECT t.tarif_id FROM pdc p JOIN pdc_tariff t ON t.id_pdc = p.id_pdc "
+    r = con.execute("SELECT t.tarif_id, p.power_kw FROM pdc p JOIN pdc_tariff t ON t.id_pdc = p.id_pdc "
                     "WHERE p.id_station=? AND p.dc=? ORDER BY p.power_kw DESC LIMIT 1", (id_station, int(dc))).fetchone()
-    return _tariff(con, json.dumps([r["tarif_id"]])) if r else None
+    t = _tariff(con, json.dumps([r["tarif_id"]])) if r else None
+    return for_power(t, r["power_kw"]) if t else None
+
+
+# leurs textes structurés sont hors taxe : sur 7 974 points qui publient aussi leur tarif, le rapport est de 1,20 pile (23/12/2026)
+_TEXT_HT = re.compile(r"easycharge|citeos", re.I)
+
+
+def _day(iso: str | None) -> str:
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    return f"{m[3]}/{m[2]}/{m[1]}" if m else ""
+
+
+def _newer_rule(rule: NetworkRule | None, t: Tariff, dc: bool, at: datetime) -> str | None:
+    """La grille du réseau, lue après la dernière mise à jour du tarif publié, dit un autre prix (plus de 5 % d'écart) : c'est elle
+    qui vaut, et on montre les deux. eborn publie encore ses prix de février (revue du 23/12/2026)."""
+    if rule is None or rule.fallback or not rule.verified or not t.updated or rule.verified[:10] <= t.updated[:10]:
+        return None
+    old, new = rates_at(t, at)["eur_kwh"], rates_at(rule_tariff(rule, dc), at)["eur_kwh"]
+    if not old or not new or abs(new - old) <= 0.05 * new:
+        return None
+    return f"{money.fine(new)}/kWh lu chez {rule.label or 'le réseau'} le {_day(rule.verified)} ; {money.fine(old)} publié le {_day(t.updated)}"
 
 
 def pricing_for(con, rules: list[NetworkRule], st: dict, dc: bool, at: datetime
@@ -154,7 +191,7 @@ def pricing_for(con, rules: list[NetworkRule], st: dict, dc: bool, at: datetime
     Ordre : ton tarif > prix publié par l'opérateur (QualiCharge) > grilles nationales vérifiées > tarif OCPI v3 >
     texte structuré > texte libre > prix habituel du réseau (repli, quand la borne ne publie rien d'exploitable).
     """
-    fields = {k: st.get(k) for k in ("operator", "enseigne", "name", "id_station", "address", "max_dc_kw")}
+    fields = {k: st.get(k) for k in ("operator", "enseigne", "name", "id_station", "address", "max_dc_kw", "max_ac_kw")}
 
     def from_rule(rule, source):
         price = rule_price(rule, dc, at)
@@ -167,28 +204,44 @@ def pricing_for(con, rules: list[NetworkRule], st: dict, dc: bool, at: datetime
         return from_rule(rule, "manuel")
     t = _type_tariff(con, st.get("id_station"), dc)  # prix publié par l'opérateur (QualiCharge)
     if t is not None and not _empty_tariff(t, st):
+        if both := _newer_rule(rule, t, dc, at):
+            found = from_rule(rule, "manuel")
+            found[1].notes.insert(0, both)
+            return found
+        known = rule or match_rule(rules, fields, dc, fallback=True)
+        t = with_grace(t, next((i["grace_min"] for i in (known.idle if known else []) if i.get("grace_min")), None))
         disp = tariff_to_simple(t, at)
         disp.source, disp.confidence = "qualicharge", 0.9
-        disp.notes = list(disp.notes) + ["prix publié par l'opérateur (QualiCharge, données ouvertes)"]
+        day = _day(t.updated)
+        disp.notes = list(disp.notes) + [f"prix publié par l'opérateur{f' le {day}' if day else ''} (QualiCharge, données ouvertes)"]
         return t, None, "qualicharge", disp
     if rule:
         return from_rule(rule, "manuel")
     t = _tariff(con, st.get("tarif_ids"))
     if t is not None and not _empty_tariff(t, st):
+        t = for_power(t, st.get("max_dc_kw") if dc else st.get("max_ac_kw"))
         return t, None, "irve_v3", tariff_to_simple(t, at)
     text = (_type_text(con, st["id_station"], dc) if st.get("id_station") else None) or st.get("tariff_text")
-    t = parse_structured(text)
+    ht = bool(_TEXT_HT.search(f"{st.get('operator')} {st.get('enseigne')}"))
+    t = parse_structured(text, 1.2 if ht else 1.0)
     if t is not None:
         disp = tariff_to_simple(t, at)
         disp.source, disp.confidence = "irve_texte", 0.7
+        if ht:
+            disp.notes.append("prix HT convertis en TTC (+20 %)")
         return t, None, "irve_texte", disp
     free = st.get("free")
-    simple = parse_tarification(text, bool(free) if free is not None else None)
+    simple = parse_tarification(text, bool(free) if free is not None else None, at)
     if not simple.known:
         fb = match_rule(rules, fields, dc, fallback=True)
         if fb:
             return from_rule(fb, "réseau")
     return None, simple, simple.source, simple
+
+
+_TRUCKS = re.compile(r"\bmilence\b", re.I)   # stations pour poids lourds
+# réseaux ouverts à tous qui se déclarent pourtant « accès réservé » dans la base nationale (432 stations Electra le 23/12/2026)
+_PUBLIC = re.compile(r"electra|ionity|plenitude|vianeo|tesla|fastned|allego|izivia|power ?dot|driveco|atlante|lidl", re.I)
 
 
 def evaluate_station(con, row, profile: VehicleProfile, rules: list[NetworkRule],
@@ -204,17 +257,30 @@ def evaluate_station(con, row, profile: VehicleProfile, rules: list[NetworkRule]
         dc = False
     else:
         dc = can_dc
-    compatible = dc or can_ac
+    compatible = (dc or can_ac) and not _TRUCKS.search(st["operator"] or "")
     if req.mode == "dc" and not can_dc:
         compatible = False
 
     checkins = _checkins(con, st["id_station"])
     dyn = _dyn_rows(con, st["id_station"])
 
+    reserved = "réserv" in (st["access"] or "").lower() and not _PUBLIC.search(f"{st['operator']} {st['enseigne']}")
     tariff, simple, tsource, display = pricing_for(con, rules, st, dc, req.start)
+    if reserved and tariff is None and simple and simple.free and tsource != "manuel":
+        # un dépôt de camions « gratuit » passait premier en ville : gratuit pour les siens, pas pour toi (revue du 23/12/2026)
+        simple = display = SimplePrice(source=simple.source, notes=["gratuite pour les véhicules de la maison : accès réservé"])
     price_known = tariff is not None or bool(simple and simple.known)
 
     rel = score_station(st, dyn, checkins, price_known, now, want_dc=dc)
+    past = observatory.history(con, st["id_station"], now)
+    if past:
+        rel.reasons += observatory.lines(past)
+        rel.score = max(0, rel.score - observatory.penalty(past))
+    if reserved:
+        rel.reasons.insert(min(1, len(rel.reasons)), "accès réservé d'après l'opérateur")
+        rel.score = max(0, rel.score - 15)
+    if crowd := observatory.busy_line(observatory.busy(con, st["id_station"], req.start.astimezone(_tz(req.start)))):
+        rel.reasons.append(crowd)
 
     announced_kw = (st["max_dc_kw"] if dc else (st["max_ac_kw"] or min(st["max_kw"] or 0, 22))) or 0
     charger_kw = min(announced_kw, rel.observed_kw) if rel.observed_kw else announced_kw
@@ -224,7 +290,9 @@ def evaluate_station(con, row, profile: VehicleProfile, rules: list[NetworkRule]
     car_kw = (sum(s[1] for s in slices) / (cost.minutes / 60)) if cost.minutes else 0.0
 
     is_open = hours.is_open(st.get("hours"), req.start.astimezone(_tz(req.start)))
-    notes = list(display.notes) if display else []
+    notes = [money.quoted(n) for n in display.notes] if display else []
+    if tariff is not None:
+        notes[:0] = [n for n in (idle_note(tariff), congestion_note(tariff)) if n]
     if is_open is False:
         nxt = hours.opens_at(st.get("hours"), req.start)
         notes.insert(0, "fermée à cette heure" + (f", ouvre {quand(nxt)}" if nxt else "") + f" ({st['hours']})")
@@ -232,7 +300,7 @@ def evaluate_station(con, row, profile: VehicleProfile, rules: list[NetworkRule]
         close = hours.closes_at(st.get("hours"), req.start)
         if close and cost.minutes and close < req.start.__class__.fromtimestamp(
                 req.start.timestamp() + cost.minutes * 60, req.start.tzinfo):
-            notes.insert(0, f"ferme à {close:%H:%M}, avant la fin de la charge")
+            notes.insert(0, f"ferme à {heure(close)}, avant la fin de la charge")
     rt = [d for d in dyn if bool(d.get("pdc_dc")) == dc] or dyn
     return {
         "id_station": st["id_station"],
@@ -273,6 +341,11 @@ def evaluate_station(con, row, profile: VehicleProfile, rules: list[NetworkRule]
         },
         "access": st["access"],
         "hours": st["hours"],
+        "offers": offers.for_station(st, dc, req.start),
+        "phone": st.get("phone"),
+        "phone_label": irve.phone_label(st.get("phone")),
+        # les avis se lisent chez ceux qui les ont : on ouvre leur page, on n'en copie rien
+        "reviews_url": "https://www.google.com/maps/search/?api=1&query=" + quote(f"{st['name'] or ''} {st['address'] or ''}".strip()[:200]),
     }
 
 
@@ -282,10 +355,16 @@ def _tz(d: datetime):
 
 def near(con, lat: float, lon: float, radius_km: float, profile: VehicleProfile, rules, req: ChargeRequest,
          min_kw: float = 0, limit: int = 15, include_unusable: bool = False, include_closed: bool = False,
-         time_value_eur_h: float = 15.0) -> list[dict]:
+         time_value_eur_h: float = 15.0, free: bool = False, max_eur_kwh: float | None = None,
+         sort: str = "mieux", min_score: float = 0) -> list[dict]:
+    """Les bornes autour d'un point, classées pour cette voiture. Filtres du 22/12/2026 (« où est-ce qu'il y a du 24 kW en
+    continu, à tel prix, disponible dans le coin ») : type par `req.mode`, puissance, prix, libre maintenant (un point du
+    bon type et de la bonne puissance, publié libre et utilisé récemment)."""
     dlat = radius_km / 111.0
     dlon = radius_km / (111.0 * max(0.2, math.cos(math.radians(lat))))
-    rows = db.stations_in_bbox(con, lon - dlon, lat - dlat, lon + dlon, lat + dlat)
+    min_kw = max(min_kw, 0 if include_unusable else 1)   # sans puissance déclarée (5 300 stations), rien à simuler : 0 min, 0 €, donc premières
+    rows = db.stations_in_bbox(con, lon - dlon, lat - dlat, lon + dlon, lat + dlat, min_kw=min_kw,
+                               kind="dc" if req.mode == "dc" else "auto")
     out = []
     for r in rows:
         d = haversine_km(lat, lon, r["lat"], r["lon"])
@@ -296,12 +375,26 @@ def near(con, lat: float, lon: float, radius_km: float, profile: VehicleProfile,
             continue
         if not include_unusable and not ev["reliability"]["usable"]:
             continue
+        if ev["reliability"]["score"] < min_score:
+            continue
         if not include_closed and ev["open"] is False:
+            continue
+        if max_eur_kwh is not None and (ev["eur_kwh"] is None or ev["eur_kwh"] > max_eur_kwh + 0.005):
+            continue
+        if free and not free_now(con, r["id_station"], ev["mode"] == "DC", min_kw, req.start):
             continue
         ev["distance_km"] = round(d, 1)
         out.append(ev)
-    out.sort(key=lambda e: rank_key(e, time_value_eur_h))
+    keys = {"proche": lambda e: e["distance_km"],
+            "prix": lambda e: (e["eur_kwh"] is None, e["eur_kwh"] or 0, e["distance_km"])}
+    out.sort(key=keys.get(sort) or (lambda e: rank_key(e, time_value_eur_h)))
     return out[:limit]
+
+
+def free_now(con, id_station: str, dc: bool, min_kw: float, now: datetime) -> bool:
+    from .favorites import points
+    return any(p["state"] == "libre" and p["dc"] == dc and (p["kw"] or 0) >= min_kw - 0.5
+               for p in points(con, id_station, now))
 
 
 def rank_key(e: dict, time_value_eur_h: float = 15.0) -> float:

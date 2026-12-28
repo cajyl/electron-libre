@@ -11,13 +11,32 @@ struct BatteryIntent: AppIntent {
     static let description = IntentDescription("Le % de la batterie et l'autonomie.")
 
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
-        let g = try await API().glance()
-        let soc = Int((g.car.soc ?? 0).rounded())
+        let g = try await API.mine.glance()
+        guard let known = g.car.soc else { throw Unknown.battery }
+        let soc = Int(known.rounded())
         var first = "\(soc) %"
         if let r = g.car.range_km { first += ", \(Fmt.num(r)) km d'autonomie" }
         // seulement le % et l'autonomie : Siri répond iPhone verrouillé, et la ligne du trajet ou le mot du jour
         // peuvent nommer un lieu (revue de sécurité du 16/12/2026)
         return .result(value: soc, dialog: IntentDialog(stringLiteral: "\(first)."))
+    }
+
+    /// Pas de relevé : Siri le dit, au lieu d'annoncer « 0 % ».
+    private enum Unknown: Error, CustomLocalizedStringResourceConvertible {
+        case battery
+        var localizedStringResource: LocalizedStringResource { "Le % de la batterie est inconnu pour l'instant." }
+    }
+}
+
+/// « Est-ce que ça charge ? » : la question qu'on se pose en s'éloignant de la borne (22/12/2026). Le serveur interroge
+/// Renault tout de suite et répond en une phrase, sans aucun lieu : Siri peut la dire iPhone verrouillé.
+struct ChargeCheckIntent: AppIntent {
+    static let title: LocalizedStringResource = "Est-ce que ça charge ?"
+    static let description = IntentDescription("Demande à la voiture si le courant passe vraiment, et à quelle vitesse.")
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let said = try await API.mine.chargeCheck()
+        return .result(value: said, dialog: IntentDialog(stringLiteral: said))
     }
 }
 
@@ -30,7 +49,7 @@ struct StartClimateIntent: AppIntent {
     var temperature: Int?
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let r = try await API().startClimate(temperature: temperature.map(Double.init))
+        let r = try await API.mine.startClimate(temperature: temperature.map(Double.init))
         let t = temperature.map { " à \($0) °C" } ?? ""
         return .result(dialog: IntentDialog(stringLiteral: "Clim \(r)\(t)."))
     }
@@ -41,7 +60,7 @@ struct StopClimateIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let r = try await API().stopClimate()
+        let r = try await API.mine.stopClimate()
         return .result(dialog: IntentDialog(stringLiteral: "Clim : \(r)."))
     }
 }
@@ -52,7 +71,7 @@ struct FlashLightsIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let r = try await API().findCar(horn: false)
+        let r = try await API.mine.findCar(horn: false)
         return .result(dialog: IntentDialog(stringLiteral: r.prefix(1).uppercased() + r.dropFirst() + "."))
     }
 }
@@ -65,7 +84,7 @@ struct CarAwakeIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let r = try await API().carAwake()
+        let r = try await API.mine.carAwake()
         return .result(dialog: IntentDialog(stringLiteral: "Noté : \(r)."))
     }
 }

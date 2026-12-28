@@ -45,15 +45,27 @@ class CarScreen(ctx: CarContext, private val reader: CarReader, first: Glance?) 
         tick.removeCallbacks(every)
     }
 
+    override fun onDestroy(owner: LifecycleOwner) {
+        io.shutdown()
+    }
+
     override fun onGetTemplate(): Template {
         val g = g
         val soc = reader.soc?.toDouble() ?: g?.car?.soc
         val range = reader.rangeKm?.toDouble() ?: g?.car?.rangeKm
         val live = reader.soc != null
         val pane = Pane.Builder()
+        if (g == null && !live) {   // rien à montrer encore : un panneau en chargement ne porte aucune ligne, sinon l'appli s'arrête
+            return PaneTemplate.Builder(pane.setLoading(true).build())
+                .setTitle(carContext.getString(R.string.app_name))
+                .setHeaderAction(Action.BACK)
+                .build()
+        }
+        // titres fixes, valeurs dans le texte : un titre qui change compte comme un écran de plus, et l'hôte ferme l'appli au cinquième
         pane.addRow(
             Row.Builder()
-                .setTitle("${Fmt.num(soc)} %, ${Fmt.num(range)} km")
+                .setTitle("Batterie")
+                .text("${Fmt.num(soc)} %, ${Fmt.num(range)} km")
                 .text(
                     (if (live) "Lu dans la voiture" else "Dernier relevé du serveur") +
                         (reader.lastSent?.let { ", $it" } ?: "") +
@@ -62,10 +74,14 @@ class CarScreen(ctx: CarContext, private val reader: CarReader, first: Glance?) 
                 .build()
         )
         val c = g?.charge
-        if (c != null && (g.car.plugged == true || g.car.charging == true)) {
+        if (c != null && reader.plugged != false && (g.car.plugged == true || g.car.charging == true)) {
             pane.addRow(
                 Row.Builder()
-                    .setTitle(c.targetPct?.let { "$it % vers ${Fmt.hm(c.etaTarget)}" } ?: "En charge")
+                    .setTitle(if (c.status == null || c.status == "charging") "En charge" else "Branchée")
+                    .text(
+                        if (c.status != null && c.status != "charging") c.speedLabel   // « aucun courant ne passe »
+                        else c.targetPct?.let { if (c.etaTarget != null) "$it % vers ${Fmt.hm(c.etaTarget)}" else "objectif $it %" }
+                    )
                     .text(listOfNotNull(
                         g.car.powerKw?.let { "${Fmt.num(it, 1)} kW" },
                         c.station,
@@ -76,23 +92,27 @@ class CarScreen(ctx: CarContext, private val reader: CarReader, first: Glance?) 
             if (c.unplugBy != null) {
                 pane.addRow(
                     Row.Builder()
-                        .setTitle("Débrancher avant ${Fmt.hm(c.unplugBy)}")
+                        .setTitle("À débrancher")
+                        .text("avant ${Fmt.hm(c.unplugBy)}")
                         .text(c.unplugReason)
                         .build()
                 )
             }
         } else if (g != null) {
-            pane.addRow(Row.Builder().setTitle(g.briefTitle).text(g.briefDetail).build())
+            pane.addRow(Row.Builder().setTitle("Aujourd'hui").text(g.briefTitle).text(g.briefDetail).build())
             g.nextTrip?.let { t ->
                 pane.addRow(
                     Row.Builder()
-                        .setTitle("${t.title}, ${Fmt.hm(t.depart)}")
+                        .setTitle("Prochain trajet")
+                        .text("${t.title}, ${Fmt.hm(t.depart)}")
                         .text(t.headline)
                         .build()
                 )
             }
         }
-        if (g == null && !live) pane.setLoading(true)
+        // quatre lignes au plus sur cet écran : la batterie, deux de charge ou de trajet, et celle-ci
+        pane.addRow(Row.Builder().setTitle("Sources et licences")
+            .text("Bornes et tarifs : data.gouv.fr, Licence Ouverte 2.0").text("Le reste : page Plus de l'appli web ou de l'iPhone").build())
         return PaneTemplate.Builder(pane.build())
             .setTitle(g?.name ?: carContext.getString(R.string.app_name))
             .setHeaderAction(Action.BACK)

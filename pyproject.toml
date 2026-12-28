@@ -1,6 +1,6 @@
 [project]
 name = "chargeplan"
-version = "0.14.1"
+version = "0.15.0"
 description = "Anticipation de la recharge d'un VE : batterie, agenda, bornes fiables, prix réel selon la voiture."
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -18,7 +18,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+mcp = ["mcp>=2.4,<3"]  # le serveur MCP (`chargeplan mcp`), sur l'ordinateur où tourne l'IA ; inutile sur le serveur
+dev = ["pytest>=8", "mcp>=2.4,<3"]
 
 [project.scripts]
 chargeplan = "chargeplan.cli:main"

@@ -8,9 +8,14 @@ ou « erreur » (une fonction importante est aveugle). Rien n'est modifié, sauf
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from . import agenda, db, irve, notify
+import yaml
+
+from . import agenda, db, irve, notify, push
+from .config import PKG, unknown_keys, wrong_types
 from .energy import fr
 from .security import safe
 from .vehicle import RenaultProvider, commande, store_state
@@ -37,12 +42,40 @@ def _h(td: timedelta | None) -> str:
     return f"{h * 60:.0f} min" if h < 1 else f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} jours"
 
 
+def stale_prices(today, days: int = 90) -> list[str]:
+    """Les prix relevés à la main qu'il est temps de relire : plus de trois mois, ou une offre finie."""
+    data = yaml.safe_load((PKG / "data" / "networks.yaml").read_text(encoding="utf-8"))
+    out = []
+    for r in data.get("networks", []) + data.get("offers", []):
+        name = r.get("label") or next(iter((r.get("match") or {}).values()), "?")
+        if r.get("until") and r["until"] < today:
+            out.append(f"{name} (offre finie le {r['until']:%d/%m/%Y})")
+        elif not r.get("verified") or (today - r["verified"]).days > days:
+            out.append(f"{name} (lu le {r['verified']:%d/%m/%Y})" if r.get("verified") else f"{name} (sans date)")
+    return list(dict.fromkeys(out))
+
+
+def no_config(cfg) -> str | None:
+    """Sans config.yaml, tout a l'air cassé (ni maison, ni voiture, ni notifications) : autant dire d'abord pourquoi."""
+    if cfg.given is not None:
+        return None
+    return ("pas de config.yaml ici : lance cette commande dans le dossier du projet, ou copie config.example.yaml en "
+            "config.yaml et écris ton adresse dans home.address")
+
+
 def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = False) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
     cfg = svc.cfg
 
     def add(state, topic, detail):
         out.append((state, topic, detail))
+
+    if why := no_config(cfg):
+        add(FAIL, "réglages", why)
+    from . import backup
+    if bad := backup.check(svc.con):   # la suite lit la base : elle planterait au lieu de le dire
+        add(FAIL, "état de la base", f"abîmée ({bad}) : arrête le serveur et restaure une sauvegarde")
+        return out
 
     # ---- véhicule et maison -------------------------------------------------------
     p = svc.profile
@@ -79,6 +112,9 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     mine = svc.con.execute("SELECT COUNT(*) FROM my_tariff").fetchone()[0]
     add(OK if mine else WARN, "tes tarifs", f"{mine} borne(s) avec ton tarif" if mine else
         f"aucun : saisis celui de ta borne habituelle (« Mon tarif » sur la carte, ou {commande('tarif')})")
+
+    if old := stale_prices(datetime.now(svc.tz).date()):
+        add(WARN, "prix des réseaux", f"{len(old)} à relire, ou mets l'appli à jour : {', '.join(old[:4])}" + (", etc." if len(old) > 4 else ""))
 
     # ---- services externes --------------------------------------------------------
     if home:
@@ -153,22 +189,26 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     else:
         add(WARN, "agenda", "pas d'adresse iCal (CHARGEPLAN_ICAL_URL) : seuls les trajets déclarés comptent")
     n_cfg = cfg["notify"]
+    phones = len(push.alert_devices(svc))
+    if phones:
+        add(OK, "messages dans l'appli", f"{phones} iPhone" + ("" if n_cfg.get("topic") else ", pas de secours par ntfy"))
     if not n_cfg.get("topic"):
-        add(FAIL, "notifications", "pas de sujet ntfy (CHARGEPLAN_NTFY_TOPIC) : aucune alerte ne partira")
+        if not phones:
+            add(FAIL, "notifications", "ni iPhone, ni sujet ntfy (CHARGEPLAN_NTFY_TOPIC) : aucune alerte ne partira")
     else:
         # avec un jeton, le serveur ntfy est fermé : le nom du sujet n'a pas besoin d'être secret
         short = not n_cfg.get("token") and len(n_cfg["topic"]) < 20
         guard = "accès par jeton" if n_cfg.get("token") else (
             f"sujet de {len(n_cfg['topic'])} caractères" + (" (trop court : n'importe qui peut le deviner et lire "
                                                             "tes alertes)" if short else ""))
-        add(WARN if short else OK, "notifications", f"ntfy {n_cfg['ntfy_url']}, {guard}")
-        if send_test:
-            sent = notify.send(n_cfg, "Électron libre : essai", "Si tu lis ceci, les alertes arrivent.", 3, ["white_check_mark"],
-                               None, [notify.action_http("Tester le bouton", cfg["api"], "/api/ping"),
-                                      notify.action_view("Ouvrir la carte", cfg["api"], "/")])
-            add(OK if sent else FAIL, "notification d'essai", "envoyée" if sent else "refusée par ntfy")
+        add(WARN if short else OK, "notifications", f"ntfy {n_cfg['ntfy_url']}, {guard}"
+            + (", en secours" if phones else ""))
+    if send_test and notify.ready(n_cfg):
+        sent = notify.send(n_cfg, "Électron libre : essai", "Les messages arrivent bien sur cet appareil.", 3,
+                           ["white_check_mark"], None, [notify.action_http("Tester le bouton", cfg["api"], "/api/ping"),
+                                                        notify.action_view("Ouvrir la carte", cfg["api"], "/#/bornes")])
+        add(OK if sent else FAIL, "notification d'essai", "envoyée" if sent else "refusée")
     # ---- notifications d'Apple (pastille, widgets, activités en direct appli fermée)
-    from . import push
     ps = push.status(svc)
     if not ps["ready"]:
         add(WARN, "notifications d'Apple", "pas de clé APNs (apns.team_id, apns.sandbox / apns.production) : la pastille et "
@@ -189,10 +229,17 @@ def run(svc, poll: bool = False, send_test: bool = False, push_test: bool = Fals
     add(OK if api.get("public_url") else WARN, "adresse publique", (api.get("public_url") or "").split("?")[0] or
         "api.public_url vide : ouvre l'appli web par son adresse https, le serveur la retiendra ; sinon les boutons "
         "des notifications ne marcheront pas")
-    from . import backup
     age = backup.last_age_hours(svc)
     add(OK if age is not None and age < 36 else WARN, "sauvegarde de la base",
         f"dernière il y a {age:.0f} h, dans {backup.folder(svc.cfg.data_dir)}".replace(".", ",") if age is not None
         else "aucune encore : la première part la nuit suivant le démarrage")
-    db.set_meta(svc.con, "doctor:last", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    add(OK, "état de la base", "se relit en entier")
+    free = backup.free_bytes(svc.cfg.data_dir) / 1024 ** 3
+    add(OK if free > 1 else WARN, "place sur le disque", f"{fr(free)} Go libres" + ("" if free > 1 else " : sous 0,2 Go, plus de sauvegarde"))
+    for name in unknown_keys(cfg.given or {}):
+        add(WARN, "réglage inconnu", f"{name} : rien ne le lit")
+    for name in wrong_types(cfg.given or {})[1]:
+        add(WARN, "réglage illisible", f"{name} : la valeur d'origine sert à sa place")
+    with contextlib.suppress(sqlite3.Error):   # base pleine ou abîmée : le contrôle va quand même au bout
+        db.set_meta(svc.con, "doctor:last", datetime.now(timezone.utc).isoformat(timespec="seconds"))
     return out

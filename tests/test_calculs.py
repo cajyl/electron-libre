@@ -135,6 +135,58 @@ def test_les_petits_trajets_ne_font_pas_la_conso_de_reference(svc):  # noqa: F81
     assert svc.observed_kwh_100() is None
 
 
+# ---------------------------------------------------------------- un compteur qui n'avance qu'à l'arrivée
+def _route_vue_en_direct(svc, start, km0, soc0=92):  # noqa: F811
+    """La voiture envoie son % toutes les 5 min en route, et son kilométrage seulement une fois garée."""
+    for m in (-120, -60, 0):
+        _releve(svc, start + timedelta(minutes=m), soc0, km0)
+    for i in range(1, 7):
+        _releve(svc, start + timedelta(minutes=5 * i), soc0 - i, km0)
+    _releve(svc, start + timedelta(minutes=45), soc0 - 7, km0 + 28)
+    _releve(svc, start + timedelta(minutes=75), soc0 - 7, km0 + 28)
+
+
+def test_la_batterie_perdue_en_route_compte_meme_si_le_compteur_n_avance_qu_a_l_arrivee(svc):  # noqa: F811
+    """28 km et 7 % de batterie : comptés 1 % (3 kWh/100), et tous les trajets à venir annoncés trop faciles."""
+    t = datetime.now(timezone.utc) - timedelta(days=2)
+    _route_vue_en_direct(svc, t, 10000)
+    stats.extract_drives(svc.con, 87, lambda *_: 5.0)
+    d = svc.con.execute("SELECT * FROM drive").fetchall()
+    assert [(r["km"], r["soc_start"], r["soc_end"]) for r in d] == [(28, 92, 85)]
+    assert d[0]["kwh"] == pytest.approx(0.07 * 87) and d[0]["avg_kmh"] == pytest.approx(28 / 0.75, abs=1)
+
+
+def test_ce_qui_est_perdu_garee_longtemps_avant_n_est_pas_dans_le_trajet(svc):  # noqa: F811
+    t = datetime.now(timezone.utc) - timedelta(days=2)
+    _releve(svc, t - timedelta(hours=6), 95, 10000)
+    _releve(svc, t - timedelta(hours=4), 93, 10000)
+    _route_vue_en_direct(svc, t, 10000)
+    stats.extract_drives(svc.con, 87, lambda *_: 5.0)
+    assert svc.con.execute("SELECT soc_start FROM drive").fetchone()[0] == 92
+
+
+def test_une_charge_juste_avant_de_partir_ne_brouille_pas_le_trajet(svc):  # noqa: F811
+    t = datetime.now(timezone.utc) - timedelta(days=2)
+    for m, soc in ((-40, 88), (-20, 90), (-5, 91)):
+        store_state(svc.con, VehicleState(ts=(t + timedelta(minutes=m)).isoformat(), soc=soc, plug=1, mileage_km=10000, lat=46.6, lon=1.7))
+    for m, soc, km in ((2, 92, 10000), (8, 91, 10000), (14, 90, 10000), (30, 88, 10016)):
+        _releve(svc, t + timedelta(minutes=m), soc, km)
+    stats.extract_drives(svc.con, 87, lambda *_: 5.0)
+    r = svc.con.execute("SELECT soc_start, soc_end FROM drive").fetchone()
+    assert (r["soc_start"], r["soc_end"]) == (92, 88)
+
+
+def test_un_trajet_mal_reconstitue_est_remplace_sans_perdre_sa_temperature(svc):  # noqa: F811
+    """Les trajets déjà en base ont été reconstitués avec un mauvais départ : refaits, pas doublés."""
+    t = datetime.now(timezone.utc) - timedelta(days=2)
+    _route_vue_en_direct(svc, t, 10000)
+    a, b = (svc.con.execute("SELECT ts FROM vehicle_state WHERE soc=?", (x,)).fetchone()["ts"] for x in (86, 85))
+    svc.con.execute("INSERT INTO drive(start_ts, end_ts, km, kwh, soc_start, soc_end, temp_c, temp_source) VALUES(?,?,28,0.87,86,85,4.9,'météo')", (a, b))
+    stats.extract_drives(svc.con, 87)
+    d = svc.con.execute("SELECT soc_start, temp_c, temp_source FROM drive").fetchall()
+    assert [tuple(r) for r in d] == [(92, 4.9, "météo")]
+
+
 # ---------------------------------------------------------------- température des trajets
 def test_la_temperature_d_un_trajet_n_est_pas_effacee_ni_redemandee(svc):  # noqa: F811
     asked = []

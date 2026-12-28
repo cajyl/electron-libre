@@ -1,3 +1,5 @@
+<img src="docs/public/icone.png" width="96" alt="The app icon: a hummingbird folded from white paper on blue">
+
 # Électron libre
 
 [![Tests](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml/badge.svg)](https://github.com/cajyl/electron-libre/actions/workflows/tests.yml)
@@ -31,6 +33,11 @@ purpose: it's also a showcase of what a small team can ship.
 
 ## What it does
 
+- **Be sure it's charging**: one sign per state, plugged in, charging with the kW, or "0 kW". If no power flows, or it
+  stops, you're told within minutes, not in the morning.
+- **The unplug-by time**: the charger is recognized, the target is set (80 %, more if a trip needs it), and you know when
+  to come back before idle fees or pricier hours. On iPhone, an alarm can ring even in silent mode; it cancels itself if
+  the car is unplugged first.
 - **Battery, range, where the car is**, read every 30 minutes (10 while charging), with the weather at the car. If
   the car is no longer being read (Renault account not linked yet, sign-in to renew about every 30 days, Renault not
   answering), the app says so, and what to do.
@@ -38,17 +45,23 @@ purpose: it's also a showcase of what a small team can ship.
   mode* on Friday morning and *week mode* on Sunday evening, only when the battery is under 50 % and nothing is
   planned. Or note a trip in the app, up to a year ahead, and copy it to your calendar if you like. Energy per trip is
   corrected for cold, heat and the motorway share. You're reminded of every trip at 6 pm the day before, even when the
-  battery is sufficient; when it isn't, you're warned with the fix.
+  battery is sufficient; when it isn't, you're warned with the fix. Trips chain up: each one starts from what the previous
+  ones leave. On a tight trip, "Si tu es juste" tells what each gesture is worth (driving at 110 km/h, heating off), in
+  battery points.
 - **Chargers you can trust**: the national open database (IRVE) with live status, a 0-100 reliability score with
   its reasons, opening hours, and **the price for your car** (a 6 €/hour tariff at 7.4 kW is 0.81 €/kWh, and
-  that's what is shown). Your favorite chargers, live. Which pass to use where (study of public tariffs).
-- **Charging sessions**: the charger is recognized, the target is set (80 % or more if a trip needs it), and you
-  get the **unplug-by time** before idle fees or pricier hours kick in.
+  that's what is shown). Your favorite chargers, live. Your server keeps each charger's history of failures, shows
+  conditional offers (night, app, subscription) and gives the support phone number.
+- **The charge limit**, set with a finger on the car itself, with the km and the time of each level, and the one we
+  advise from your trips.
 - **Climate before you leave**: "I leave at 8:10", or *auto mode*, off until you turn it on in the app, which
   prepares the car before every known departure (only when it's cold or hot enough). An invitation received in your
   everyday calendar never starts it, and a cancelled event is no longer a trip. Never launched by a single tap.
-- **Find my car**: its position on Google Maps, walking directions, lights and horn (not yet tried on a real car). Charge limit from your wrist.
-- **Monthly report**: what charging really cost, kWh/100 km by temperature, what went right and what to fix.
+  *Programmes* for regular departures: a time, days, climate, the battery you want.
+- **Find my car**: its position on Google Maps, walking directions, lights and horn (not yet tried on a real car).
+- **Monthly report**: what charging really cost, kWh/100 km by temperature, what a petrol car would have cost, what to
+  fix. Prices with or without VAT. Your charges and trips export to CSV.
+- **Several cars** on one server (8 at most), tried with fictional cars only.
 - **Apps**: web app (installable), iPhone (widgets, Live Activity, Face ID), Apple Watch (complications),
   Android Automotive (experimental: the car's screen, reads the battery from the car itself). Pair a phone by
   scanning a QR code.
@@ -69,6 +82,10 @@ purpose: it's also a showcase of what a small team can ship.
 
 One small server (Python, FastAPI, SQLite) runs at home, in Docker: it's the brain. The apps only display and
 send commands through its API (`docs/API.md`). There is no cloud of ours: your data stays on your server.
+
+**Why a server, when some apps install in a minute?** So that the connection to your Renault account and your car's
+positions stay at home, alerts go out even while your phone sleeps, and all the code can be read. If you have no machine
+to spare for it, a ready-made app will suit you better.
 
 ## Quick start
 
@@ -104,8 +121,8 @@ Then, in this order:
    `docker compose restart`, then reload the page. Do it before opening a port or putting a proxy in front: behind
    them, as on Docker Desktop or a Synology, the server can't tell the Internet from your home network.
 2. **Link your car**: `docker compose exec chargeplan chargeplan renault-login` (your My Renault credentials, then
-   the code sent by e-mail; your password is never stored). One car per server: if your account has several, the
-   command asks which one. The sign-in must be renewed about every 30 days: the app tells you.
+   the code sent by e-mail; your password is never stored). If your account has several cars, the command asks which
+   one; add the others afterwards with `chargeplan voitures --ajouter compte`. The sign-in must be renewed about every 30 days: the app tells you.
 3. **Set up [notifications](#notifications)**: without them, no reminder or alert is sent.
 4. **Pair your iPhone**: **Plus › Appareils › Relier un iPhone**, then point the iPhone's camera at the QR code: the
    phone gets its own key, you never type it. Another browser (a second computer, your partner's phone) gets a
@@ -147,10 +164,11 @@ settings in [ntfy's documentation](https://docs.ntfy.sh/config/)); in `config.ya
 and in `.env`, `CHARGEPLAN_NTFY_TOKEN`. For the iPhone to get your ntfy's alerts instantly, set it up with
 `upstream-base-url: https://ntfy.sh`: only a message ID goes through ntfy.sh, never the content.
 
-With the iPhone app, written alerts still go through ntfy. Apple notifications, on top and optional, only carry the
-icon badge (the %), widgets and live activities kept up to date with the app closed; they need a paid Apple team
-and your own APNs key (`apns` block in `config.example.yaml`, [ios/README.md](ios/README.md)). The TestFlight build
-gets none from your server (only a server holding the publisher's key could send them): it refreshes when you open it
+With the iPhone app **and your own APNs key** (paid Apple team, app built by you: `apns` block in
+`config.example.yaml`, [ios/README.md](ios/README.md)), written alerts arrive in the app itself, with buttons that
+answer without opening it, and ntfy stays quiet. Apple notifications also carry the icon badge (the %), the widgets and
+the Live Activities, kept up to date with the app closed. The TestFlight build gets none of this from your server (only
+a server holding the publisher's key could send them): keep ntfy for your alerts, and the app refreshes when you open it
 and in the background.
 
 ## Calendar (optional)
@@ -167,6 +185,24 @@ then guessed from the title, otherwise the app asks you).
 Your everyday calendar can be used instead, with `agenda.dedicated: false`: only events with a location count, a
 cancelled event is not a trip, and a received invitation never starts the climate (anyone who knows your e-mail
 address can send you one).
+
+## Ask an AI (optional)
+
+An AI that speaks MCP (Claude, for example) can answer "can I drive to Chamrousse on Saturday?" from your real battery, trips,
+chargers and prices. It runs on **your** computer: nothing to open on the Internet.
+
+1. On the computer where your AI runs, with [uv](https://docs.astral.sh/uv/):
+
+   ```bash
+   uv tool install "chargeplan[mcp] @ git+https://github.com/cajyl/electron-libre"
+   ```
+
+2. In the web app: *Plus › Appareils › Relier une IA*. Copy the command and run it on that computer.
+3. It prints what to give your AI: one line for Claude Code, a few lines of configuration for Claude Desktop.
+
+It can read the battery, trips, chargers and monthly costs, and write three things: a trip, a charger's price, the price
+you paid. It can **never** command the car nor change a setting: its key opens nothing else. Remove it in the same
+place, in one tap. What it reads goes to the provider of that AI.
 
 ## Routes (OSRM, optional)
 
@@ -194,16 +230,36 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
   real.
 - **Update**: `git pull && docker compose up -d --build`; the database upgrades itself. The iPhone app updates on its own
   through TestFlight: if it says your server is older than the app, this is the command.
-- **Backup**: a copy of the database every night in `data/backups/` (14 days and 8 Sundays), on the same disk: copy
-  that folder elsewhere from time to time, with `config.yaml` and `.env`.
+- **Backup**: a verified copy of the database every night in `data/backups/` (14 days and 8 Sundays), without the
+  chargers, which the server downloads again. It sits on the same disk: `scripts/copie_base.py`, run daily on another
+  machine, fetches it and checks that it opens. Also keep `config.yaml`, `.env`, `data/renault.json` and
+  `data/api_token` elsewhere, and `mes_prix.yaml` if you made one. With several cars, each has its copies in
+  `data/voitures/<n>/backups/`: run the script once per car, each into its own folder.
 - **Restore**: `docker compose down`, then
-  `gunzip -c data/backups/electron-libre-YYYY-MM-DD.sqlite.gz > data/chargeplan.sqlite`, delete
-  `data/chargeplan.sqlite-wal` and `data/chargeplan.sqlite-shm`, then `docker compose up -d`.
+  `(umask 077; gunzip -c data/backups/electron-libre-YYYY-MM-DD.sqlite.gz > data/chargeplan.sqlite)`, delete
+  `data/chargeplan.sqlite-wal` and `data/chargeplan.sqlite-shm`, then `docker compose up -d`: the chargers come back
+  within minutes. Another car: the same, from `data/voitures/<n>/backups/` to `data/voitures/<n>/chargeplan.sqlite`.
+- **Tailscale**: by default a machine's key expires after 180 days, and that day the server can no longer be reached. In
+  Tailscale's admin console, in this machine's menu, choose *Disable key expiry*.
 - **Renault account**: the sign-in must be renewed about every 30 days
   (`docker compose exec chargeplan chargeplan renault-login`); the app tells you, and so does a notification.
 - **Lost the owner browser** (browser data wiped): from another owner browser, pair a new one; otherwise, on the
   server, `docker compose exec chargeplan chargeplan welcome --reopen`, then `docker compose restart`, and open the
   web app within 15 minutes. The former owner browser is removed, iPhones stay paired.
+
+## If Renault cuts access
+
+It happened several times in 2026, to every app of this kind. Chargers, prices, trips, reminders and the monthly report
+keep working. What's missing is the %: type it yourself in the web app (Voiture tab, the lightning button; the field appears after three
+failed readings), or with `docker compose exec chargeplan chargeplan set-soc 62`. If it lasts, set `vehicle.provider: manual` in `config.yaml`. You
+can also ask Renault for your car's data (European *Data Act*): a file, without remote commands.
+
+## Leaving
+
+Your data is yours: export it (Bilan, *Exporter*), or keep `data/`, an open SQLite database. Nothing is erased on its own:
+the car's positions stay as long as you keep the database. To erase everything: `docker compose down`, then delete the
+project folder (`data/`, `config.yaml`, `.env`) and its copies. Remember to reset your calendar's secret address, to
+unsubscribe from the ntfy topic, and to change your My Renault password if you want to close the connection.
 
 ## Security and privacy
 
@@ -225,6 +281,8 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
   request bodies are capped, dependencies are pinned with hashes in the Docker image.
 - **No data goes to the publisher**: no account, no analytics, no crash reports. What goes where, service by
   service: [PRIVACY.md](PRIVACY.md).
+- **An AI gets a key of its own** that only opens a view made for it: no car command, no setting, no home address, no
+  exact position, no plate or VIN, and the text of received invitations is withheld.
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ## Honest limits
@@ -236,8 +294,7 @@ Then uncomment the `osrm` service in `docker-compose.yml`, write `services.osrm_
   87 kWh has been tested on a real car: **testers wanted** for the others (open an issue).
   Renault changed its private API several times in 2026: it can break any day, and using it is your choice and
   your responsibility under My Renault's terms (personal, non-commercial use). Not affiliated with Renault.
-- **One car per server**: for two cars, run two servers (two folders, with another port and another
-  `container_name` in the second `docker-compose.yml`).
+- **Several cars** (`chargeplan voitures`): tried with fictional cars only; the in-car app only knows the first one.
 - **The in-car app (Android Automotive) is experimental**: tried in the emulator only, never in a real car, and it
   needs a server address reachable outside Tailscale. **Lights and horn**: buttons made from renault-api's table,
   not yet tried on a car.
@@ -267,7 +324,8 @@ Built by **Augustin** ([cajyl](https://github.com/cajyl)), published by **Cape P
 lab: projects we give away to show what we can build.
 
 Thanks to [renault-api](https://github.com/hacf-fr/renault-api), [data.gouv.fr](https://www.data.gouv.fr) (IRVE),
-QualiCharge, OpenStreetMap, Open-Meteo, IGN Géoplateforme, OSRM and ntfy.
+QualiCharge, OpenStreetMap, Open-Meteo, IGN Géoplateforme, OSRM, [data.economie.gouv.fr](https://data.economie.gouv.fr)
+(fuel prices) and ntfy. Licenses and dates of the data: *Plus › Sources et licences*.
 
 Licensed under the [MIT license](LICENSE). Renault and Scénic are trademarks of Renault; this project is not
 affiliated with, endorsed or supported by Renault.

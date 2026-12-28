@@ -1,7 +1,7 @@
 """Préchauffage (ou clim) automatique avant chaque départ connu.
 
 Départs pris en compte : agenda (heure de départ = début de l'événement - trajet - marge),
-trajets déclarés dans la question de la semaine, et « Je pars à 8 h 10 » saisi d'un clic.
+trajets déclarés dans la question de la semaine, « Je pars à 8 h 10 » saisi d'un clic, et les programmes (`programs.py`).
 
 Déroulé pour un départ à 08:10 par 2 °C :
 - 07:35 : notification « Je lance le chauffage à 07:50 (2 °C dehors) » avec
@@ -15,8 +15,11 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
-from . import db, notify, security
+from . import db, drive, notify, programs, security, vehicle
+from .energy import heure
+from .pricing import later
 
 log = logging.getLogger(__name__)
 
@@ -32,8 +35,7 @@ def note_command(svc, action: str, now: datetime | None = None) -> None:
 
 
 def _hm(d: datetime, tz) -> str:
-    d = d.astimezone(tz)
-    return f"{d.hour} h {d.minute:02d}"
+    return heure(d.astimezone(tz))
 
 
 def hvac_view(svc, hvac: str | None, hvac_ts: str | None, now: datetime | None = None) -> dict:
@@ -98,31 +100,90 @@ def auto_on(svc) -> bool:
 def set_auto(svc, on: bool) -> None:
     db.set_meta(svc.con, "comfort:auto", "1" if on else "0")
     if not on:  # les lancements déjà prévus pour le calendrier et les trajets sont annulés
-        for r in svc.con.execute("SELECT key FROM scheduled_action WHERE kind='hvac_start' AND status='pending' "
-                                 "AND key NOT LIKE 'hvac:dep%'").fetchall():
-            skip(svc, r["key"])
+        _drop(svc, lambda r: not _asked(r["key"]))   # oubliés et non « écartés » : remis dès que le mode auto revient
     else:
         plan_comfort(svc, datetime.now(svc.tz))
 
 
-def departures(svc, now: datetime, hours: float = 24, trips: bool = True) -> list[dict]:
+def _asked(key: str) -> bool:
+    """Un départ qu'il a noté lui-même (« Je pars à », un programme) : préparé même quand le mode auto est coupé."""
+    return key.startswith(("hvac:dep", "hvac:prog"))
+
+
+def _drop(svc, which) -> None:
+    """Retire les lancements en attente que `which` désigne, avec leur annonce."""
+    for r in svc.con.execute("SELECT * FROM scheduled_action WHERE kind='hvac_start' AND status='pending'").fetchall():
+        if which(r):
+            svc.con.execute("DELETE FROM scheduled_action WHERE key=?", (r["key"],))
+            notify.cancel(svc.con, r["key"])
+    svc.con.commit()
+
+
+def forget(svc, prefix: str) -> None:
+    """Oublie ce qui était prévu, ou écarté, pour un départ que tu viens de changer : on repart de zéro."""
+    _drop(svc, lambda r: r["key"].startswith(prefix))
+    for r in svc.con.execute("SELECT key FROM scheduled_action WHERE status='skipped'").fetchall():
+        if r["key"].startswith(prefix):
+            svc.con.execute("DELETE FROM scheduled_action WHERE key=?", (r["key"],))
+    svc.con.commit()
+
+
+def action_key(did: str, depart: datetime) -> str:
+    """Un départ, un lancement : la clé dit le jour, pas l'heure. Une route recalculée décale le départ de quelques
+    minutes, et avec l'heure dans la clé chaque recalcul ajoutait un lancement (revue du 23/12/2026)."""
+    return f"hvac:{did}:{depart:%Y%m%d}"
+
+
+NEAR = timedelta(minutes=programs.SAME_DEPARTURE_MIN)   # à moins de 45 min, c'est le même départ : une seule clim
+
+
+def _depart_of(row) -> datetime | None:
+    try:
+        return datetime.fromisoformat(json.loads(row["payload"] or "{}")["depart"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _served(svc, key: str, depart: datetime) -> bool:
+    """Ce départ a déjà eu sa clim, ou son « Pas cette fois », sous une autre clé : l'identifiant d'un événement contient son
+    heure, et un rendez-vous glissé de dix minutes lançait la clim deux fois (contre-relecture du 24/12/2026)."""
+    for r in svc.con.execute("SELECT key, payload FROM scheduled_action WHERE kind='hvac_start' AND key != ? "
+                             "AND status IN ('done', 'running', 'skipped')", (key,)):
+        was = _depart_of(r)
+        if was and abs(was - depart) <= NEAR:
+            return True
+    return False
+
+
+def departures(svc, now: datetime, hours: float = 24, trips: bool = True, regular: bool = True) -> list[dict]:
     out = []
-    if trips:
-        for t in svc.upcoming_trip_list(hours, now=now):
-            if t.get("invited"):
-                continue   # une invitation d'un tiers ne lance jamais la clim (elle reste dans Trajets)
-            out.append({"id": t["id"], "title": t["title"], "depart": datetime.fromisoformat(t["depart"]),
-                        "manual": False})
+
+    def add(found: list[dict]) -> None:
+        """Deux départs à moins de 45 min, c'est le même : le plus explicite l'emporte (« Je pars à », puis un trajet,
+        puis un programme)."""
+        for d in sorted(found, key=lambda d: d["depart"]):
+            if all(abs(d["depart"] - x["depart"]) > NEAR for x in out):
+                out.append(d)
+
+    noted = []
     end = (now + timedelta(hours=hours)).isoformat()
     for r in svc.con.execute("SELECT * FROM departure WHERE depart_ts >= ? AND depart_ts <= ?",
                              (now.isoformat(), end)):
-        out.append({"id": f"dep{r['id']}", "title": r["title"] or "Départ",
-                    "depart": datetime.fromisoformat(r["depart_ts"]), "manual": True,
-                    "temp": r["temp_c"] if "temp_c" in r.keys() else None})
+        noted.append({"id": f"dep{r['id']}", "title": r["title"] or "Départ",
+                      "depart": datetime.fromisoformat(r["depart_ts"]), "manual": True,
+                      "temp": r["temp_c"] if "temp_c" in r.keys() else None})
+    out += noted   # chacun a été demandé : aucun n'en efface un autre
+    if trips:   # une invitation d'un tiers ne lance jamais la clim ; une IA non plus, même par ce détour (23/12/2026)
+        # ni un événement « journée entière » : son heure est supposée, la clim a chauffé pour rien le 24/12/2026
+        add([{"id": t["id"], "title": t["title"], "depart": datetime.fromisoformat(t["depart"]), "manual": False}
+             for t in svc.upcoming_trip_list(hours, now=now) if not t.get("invited") and not t.get("by_ai") and not t.get("all_day")])
+    if regular:
+        add(programs.departures(svc, now, hours))
     return sorted(out, key=lambda d: d["depart"])
 
 
 def add_departure(svc, at: datetime, title: str | None = None, temp: float | None = None) -> dict:
+    at = (at if at.tzinfo else at.replace(tzinfo=svc.tz)).astimezone(svc.tz)   # les départs se comparent en heure d'ici
     cur = svc.con.execute("INSERT INTO departure(depart_ts, title, created_ts, temp_c) VALUES(?,?,?,?)",
                           (at.isoformat(), title or "Départ", _utc(datetime.now(timezone.utc)), temp))
     svc.con.commit()
@@ -145,6 +206,13 @@ def add_departure(svc, at: datetime, title: str | None = None, temp: float | Non
     return {"id": did, "depart": at.isoformat(timespec="minutes"), "planned": bool(row), "detail": detail}
 
 
+def remove_departure(svc, did: int) -> None:
+    svc.con.execute("DELETE FROM departure WHERE id=?", (did,))
+    svc.con.commit()
+    forget(svc, f"hvac:dep{did}:")
+    plan_comfort(svc, datetime.now(svc.tz))   # un trajet à la même heure, dont ce départ avait pris la place, revient
+
+
 def plan_view(svc, now: datetime | None = None) -> dict:
     """Ce que les applis montrent : le mode auto, les lancements prévus, les départs notés à la main."""
     now = now or datetime.now(svc.tz)
@@ -157,7 +225,7 @@ def plan_view(svc, now: datetime | None = None) -> dict:
                         "start": r["due_ts"], "why": p.get("why"), "temp": p.get("temp"),
                         "manual": r["key"].startswith("hvac:dep")})
     deps = [{"id": int(d["id"][3:]), "title": d["title"], "depart": d["depart"].isoformat(timespec="minutes")}
-            for d in departures(svc, now, hours=48, trips=False)]
+            for d in departures(svc, now, hours=48, trips=False, regular=False)]
     return {"auto": auto_on(svc), "available": bool(getattr(svc.provider(), "supports_hvac", False) or cfg.get("dry_run")),
             "target_temp_c": cfg["target_temp_c"], "heat_below_c": cfg["heat_below_c"],
             "cool_above_c": cfg["cool_above_c"], "planned": planned, "departures": deps}
@@ -177,17 +245,26 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
         return []
     now = now or datetime.now(svc.tz)
     api = svc.cfg["api"]
-    planned = []
+    planned, keep = [], set()
     home = svc.car_place() or svc.home_place()
     for d in departures(svc, now, hours=25, trips=auto_on(svc)):  # 25 : « 8 h 10 » dit à 8 h 07 vaut pour demain
         temp = svc.temp_fn(home.lat, home.lon, d["depart"]) if home else None
         lead, why = lead_minutes(temp, cfg)
-        key = f"hvac:{d['id']}:{d['depart']:%Y%m%d%H%M}"
+        key = action_key(d["id"], d["depart"])
         if lead is None:
             continue
-        start = d["depart"] - timedelta(minutes=lead)
-        row = svc.con.execute("SELECT status FROM scheduled_action WHERE key=?", (key,)).fetchone()
+        keep.add(key)
+        start = later(d["depart"], -lead)
+        row = svc.con.execute("SELECT * FROM scheduled_action WHERE key=?", (key,)).fetchone()
+        was = _depart_of(row) if row else None
+        if was and abs(was - d["depart"]) > NEAR and row["status"] != "running":
+            # le même trajet, à une autre heure du jour : ce qui a été annoncé, écarté ou lancé ne vaut plus pour lui
+            svc.con.execute("DELETE FROM scheduled_action WHERE key=?", (key,))
+            svc.con.execute("DELETE FROM reminder WHERE key=?", (f"{key}:ask",))
+            row = None
         if row and row["status"] != "pending":
+            continue
+        if row is None and not d.get("manual") and _served(svc, key, d["depart"]):
             continue
         late = start < now - timedelta(minutes=2)
         if late:
@@ -195,7 +272,8 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
             if not d.get("manual") or row or d["depart"] < now + timedelta(minutes=5):
                 continue
             start = now
-        payload = {"temp": d.get("temp") or cfg["target_temp_c"], "title": d["title"],
+        say = d.get("say") or d["title"]
+        payload = {"temp": d.get("temp") or cfg["target_temp_c"], "title": d["title"], "say": say,
                    "depart": d["depart"].isoformat(), "why": why}
         svc.con.execute(
             "INSERT INTO scheduled_action(key, due_ts, kind, payload, created_ts) VALUES(?,?,?,?,?) "
@@ -206,65 +284,143 @@ def plan_comfort(svc, now: datetime | None = None) -> list[str]:
         planned.append(key)
         if late:
             continue  # il vient de le demander : rien à confirmer
+        q = quote(key, safe="")   # l'heure d'un trajet porte un « + », qu'une adresse lit comme une espace
         notify.schedule(svc.con, f"{key}:ask", start - timedelta(minutes=cfg["notice_min"]),
-                        f"{'Clim' if 'clim' in why else 'Chauffage'} à {start:%H:%M} pour {d['title']}",
-                        f"Départ {d['depart']:%H:%M}, {why}. Je lance à {start:%H:%M} ({payload['temp']:g} °C visés).",
+                        f"{_what(why)} à {heure(start)} pour {say}",
+                        f"Départ à {heure(d['depart'])}, {why}. Lancement à {heure(start)} ({_deg(payload['temp'])} °C visés).",
                         3, ["fire" if "clim" not in why else "snowflake"], [
-                            notify.action_http("Pas cette fois", api, f"/api/comfort/skip?key={key}"),
-                            notify.action_http("Lancer maintenant", api, f"/api/comfort/start?key={key}"),
-                        ], kind="prechauffage")
+                            notify.action_http("Pas cette fois", api, f"/api/comfort/skip?key={q}"),
+                            notify.action_http("Lancer maintenant", api, f"/api/comfort/start?key={q}"),
+                        ], kind="prechauffage", expires=start)
+
+    def stale(r) -> bool:
+        """Prévu pour un départ qui n'existe plus : trajet déplacé, supprimé, ou temps devenu doux."""
+        if r["key"] in keep:
+            return False
+        dep = _depart_of(r)
+        if dep is not None and dep <= now:
+            return False   # l'heure est passée sans lancement (serveur arrêté) : `run_due` le dira
+        return svc.agenda_read or r["key"].startswith("hvac:prog")   # agenda injoignable : on ne sait pas, on garde
+    _drop(svc, stale)
     return planned
 
 
-def skip(svc, key: str) -> None:
+def _deg(t: float) -> str:
+    return f"{t:g}".replace(".", ",")
+
+
+def _what(why: str | None) -> str:
+    return "Clim" if "clim" in (why or "") else "Chauffage"
+
+
+def skip(svc, key: str) -> bool:
+    """« Pas cette fois ». False si rien de tel n'est prévu."""
+    row = svc.con.execute("SELECT status FROM scheduled_action WHERE key=?", (key,)).fetchone()
+    if not row:
+        return False
     svc.con.execute("UPDATE scheduled_action SET status='skipped' WHERE key=? AND status='pending'", (key,))
     svc.con.commit()
     notify.cancel(svc.con, key)
+    return row["status"] in ("pending", "skipped")
+
+
+def _reserve(svc, key: str) -> bool:
+    """Prend le lancement pour soi avant d'appeler Renault, dont la réponse peut tarder : le bouton et la tâche de fond ne
+    l'envoient pas tous les deux."""
+    n = svc.con.execute("UPDATE scheduled_action SET status='running' WHERE key=? AND status='pending'", (key,)).rowcount
+    svc.con.commit()
+    return n > 0
+
+
+def _settle(svc, key: str, status: str, result: str | None = None) -> None:
+    svc.con.execute("UPDATE scheduled_action SET status=?, result=COALESCE(?, result) WHERE key=?", (status, result, key))
+    svc.con.commit()
+
+
+def recover(svc) -> None:
+    """Au démarrage : un lancement resté « en cours » a été coupé par l'arrêt du serveur, il redevient à faire."""
+    svc.con.execute("UPDATE scheduled_action SET status='pending' WHERE status='running'")
+    svc.con.commit()
+
+
+BY_HAND_MIN = 30   # une clim lancée à la main vaut pour un départ dont la clim partait dans la demi-heure
 
 
 async def start_now(svc, key: str | None = None, temperature: float | None = None) -> str:
-    temp = temperature or svc.cfg["comfort"]["target_temp_c"]
     prov = svc.provider()
     if not getattr(prov, "supports_hvac", False):
         raise ValueError("ce fournisseur ne sait pas lancer le chauffage")
-    await prov.hvac_start(temp)
+    if key and not _reserve(svc, key):
+        row = svc.con.execute("SELECT status FROM scheduled_action WHERE key=?", (key,)).fetchone()
+        if row and row["status"] in ("running", "done"):
+            return "déjà lancé"
+        key = None   # écarté, manqué ou oublié entre-temps : le bouton reste une demande, on lance
+    payload = svc.con.execute("SELECT payload FROM scheduled_action WHERE key=?", (key,)).fetchone() if key else None
+    temp = temperature or (json.loads(payload["payload"] or "{}").get("temp") if payload else None) \
+        or svc.cfg["comfort"]["target_temp_c"]
+    try:
+        await prov.hvac_start(temp)
+    except BaseException:
+        if key:
+            _settle(svc, key, "pending")   # raté : le lancement prévu garde sa chance
+        raise
     note_command(svc, "start")
-    if key:
-        svc.con.execute("UPDATE scheduled_action SET status='done', result='lancé à la demande' WHERE key=?", (key,))
-        svc.con.commit()
-        notify.cancel(svc.con, key)
+    soon = _utc(datetime.now(timezone.utc) + timedelta(minutes=BY_HAND_MIN))
+    near = [r["key"] for r in svc.con.execute("SELECT key FROM scheduled_action WHERE kind='hvac_start' AND status='pending' "
+                                              "AND due_ts <= ?", (soon,))]
+    for k in [*([key] if key else []), *near]:
+        _settle(svc, k, "done", "lancé à la demande")
+        notify.cancel(svc.con, k)
     return "lancé"
 
 
 AUTO_MIN_SOC = 30   # sous ce %, voiture débranchée, le mode auto ne lance pas la clim
 
 
+GIVE_UP_MIN = 5   # Renault en panne : on réessaie chaque minute, jusqu'à 5 min avant le départ
+
+
 async def run_due(svc, now: datetime | None = None) -> list[str]:
     now = now or datetime.now(timezone.utc)
+    due = "SELECT * FROM scheduled_action WHERE kind='hvac_start' AND status='pending' AND due_ts <= ?"
+    if not svc.con.execute(due, (_utc(now),)).fetchone():
+        return []
+    try:
+        plan_comfort(svc, now.astimezone(svc.tz))   # le trajet a pu être déplacé ou supprimé depuis le dernier calcul
+    except Exception as e:  # noqa: BLE001  (agenda ou météo en panne : on lance ce qui était prévu)
+        log.warning("préchauffage, plan non revu : %s", security.safe(e))
     done = []
-    rows = svc.con.execute("SELECT * FROM scheduled_action WHERE status='pending' AND due_ts <= ?",
-                           (_utc(now),)).fetchall()
-    for r in rows:
+
+    def tell(r, *a, **kw) -> None:   # l'envoi rate : repris chaque minute, comme les autres messages (24/12/2026)
+        notify.deliver(svc.con, svc.cfg["notify"], f"hvac-dit:{r['key']}:{r['due_ts']}", *a, kind="prechauffage", **kw)
+
+    for r in svc.con.execute(due, (_utc(now),)).fetchall():
         p = json.loads(r["payload"] or "{}")
-        if r["kind"] != "hvac_start":
+        key, say, what = r["key"], p.get("say") or p.get("title") or "ton départ", _what(p.get("why"))
+        depart = _depart_of(r) or datetime.fromisoformat(r["due_ts"]) + timedelta(minutes=20)
+        if not _asked(key) and not auto_on(svc):  # mode auto coupé entre-temps
+            skip(svc, key)
             continue
-        if not r["key"].startswith("hvac:dep") and not auto_on(svc):  # mode auto coupé entre-temps
-            skip(svc, r["key"])
+        if depart <= now:
+            _settle(svc, key, "missed")
+            if now - depart < timedelta(hours=12):
+                tell(r, f"{what} non lancé{'e' if what == 'Clim' else ''}",
+                     f"Départ de {_hm(depart, svc.tz)} pour {say} : le serveur ne tournait pas à l'heure du lancement.", 2, ["car"])
             continue
-        if now - datetime.fromisoformat(r["due_ts"]) > timedelta(minutes=20):
-            svc.con.execute("UPDATE scheduled_action SET status='missed' WHERE key=?", (r["key"],))
+        if drive.rolling(svc, now):
+            _settle(svc, key, "skipped", "déjà en route")
             continue
-        if not r["key"].startswith("hvac:dep"):
+        if not key.startswith("hvac:dep"):
             # lancement automatique : pas sur une batterie basse et débranchée (16/12/2026) ; un départ noté à la main
             # (« Je pars à ») reste servi, c'est une demande explicite
             soc, st = svc.soc_now()
             if st is not None and not st.plugged and soc is not None and soc < AUTO_MIN_SOC:
-                svc.con.execute("UPDATE scheduled_action SET status='skipped', result=? WHERE key=?",
-                                (f"batterie à {soc:.0f} %, débranchée", r["key"]))
-                notify.send(svc.cfg["notify"], "Préchauffage non lancé",
-                            f"Batterie à {soc:.0f} % et voiture débranchée : je garde l'autonomie pour "
-                            f"{p.get('title', 'ton départ')}.", 2, ["car"], kind="prechauffage")
+                _settle(svc, key, "skipped", f"batterie à {soc:.0f} %, débranchée")
+                tell(r, f"{what} non lancé{'e' if what == 'Clim' else ''}",
+                     f"Batterie à {soc:.0f} % et voiture débranchée : l'autonomie est gardée pour {say}.", 2, ["car"])
                 continue
+        if not _reserve(svc, key):
+            continue   # le bouton vient de le lancer
         try:
             if svc.cfg["comfort"].get("dry_run"):
                 result = "simulation"
@@ -272,23 +428,26 @@ async def run_due(svc, now: datetime | None = None) -> list[str]:
                 await svc.provider().hvac_start(p.get("temp", 21))
                 note_command(svc, "start", now)
                 result = "lancé"
-            svc.con.execute("UPDATE scheduled_action SET status='done', result=? WHERE key=?", (result, r["key"]))
-            # bouton « Arrêter » seulement si la table de renault-api documente l'arrêt pour ce modèle (Scénic : oui depuis 0.6.4)
-            can_stop = svc.supports("actions/hvac-stop")
-            notify.send(svc.cfg["notify"], f"Habitacle en route pour {p.get('title', 'ton départ')}",
-                        f"{p.get('why', '')}, {p.get('temp', 21)} °C visés. La voiture coupe d'elle-même.", 2,
-                        ["car"], None,
-                        [notify.action_http("Arrêter", svc.cfg["api"], "/api/comfort/stop")] if can_stop else None,
-                        kind="prechauffage")
-            done.append(r["key"])
         except Exception as e:  # noqa: BLE001
             log.warning("préchauffage : %s", security.safe(e))
-            svc.con.execute("UPDATE scheduled_action SET status='failed', result=? WHERE key=?",
-                            (security.safe(e), r["key"]))
-            notify.send(svc.cfg["notify"], "Préchauffage refusé par la voiture",
-                        f"{e}. Batterie trop basse ? Lance-le depuis l'appli My Renault.", 4, ["warning"],
-                        kind="prechauffage")
-    svc.con.commit()
+            if vehicle.passing_error(e) and depart - now > timedelta(minutes=GIVE_UP_MIN):
+                _settle(svc, key, "pending", security.safe(e))   # nouvel essai à la minute suivante
+                continue
+            _settle(svc, key, "failed", security.safe(e))
+            tell(r, f"{what} non lancé{'e' if what == 'Clim' else ''}",
+                 f"{vehicle.explain(e)} Départ à {_hm(depart, svc.tz)} pour {say}.", 4, ["warning"])
+            continue
+        except BaseException:   # arrêt du serveur pendant l'appel : à reprendre
+            _settle(svc, key, "pending")
+            raise
+        _settle(svc, key, "done", result)
+        # bouton « Arrêter » seulement si la table de renault-api documente l'arrêt pour ce modèle (Scénic : oui depuis 0.6.4)
+        can_stop = svc.supports("actions/hvac-stop")
+        tell(r, f"{what} lancé{'e' if what == 'Clim' else ''} pour {say}",
+             f"{str(p.get('why', ''))[:1].upper()}{str(p.get('why', ''))[1:]}, {_deg(p.get('temp', 21))} °C visés. "
+             "La voiture coupe d'elle-même.", 2, ["car"],
+             actions=[notify.action_http("Arrêter", svc.cfg["api"], "/api/comfort/stop")] if can_stop else None)
+        done.append(key)
     return done
 
 

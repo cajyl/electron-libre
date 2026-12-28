@@ -17,11 +17,17 @@ import httpx
 
 from .chargers import haversine_km
 
-from . import security
+from . import net, security
 
 log = logging.getLogger(__name__)
 
 PARIS = ZoneInfo("Europe/Paris")
+
+
+def _say(text: str, e: Exception) -> None:
+    """Un service en pause l'a déjà dit une fois : le journal ne le répète pas à chaque trajet."""
+    log.log(logging.DEBUG if isinstance(e, net.Paused) else logging.WARNING, text, security.safe(e))
+
 
 DEFAULT_GEOCODERS = [
     "https://data.geopf.fr/geocodage/search",
@@ -43,11 +49,10 @@ _HW = re.compile(r"^\s*A\s?\d", re.I)
 
 def route(origin: tuple[float, float], dest: tuple[float, float], osrm_url: str,
           client: httpx.Client | None = None) -> Route:
-    client = client or httpx.Client(timeout=30)
     url = (f"{osrm_url.rstrip('/')}/route/v1/driving/{origin[1]},{origin[0]};{dest[1]},{dest[0]}"
            "?overview=full&geometries=geojson&steps=true")
     try:
-        data = client.get(url).raise_for_status().json()
+        data = net.get_json(url, None, client)
         r = data["routes"][0]
         hw = tot = 0.0
         for leg in r["legs"]:
@@ -61,7 +66,7 @@ def route(origin: tuple[float, float], dest: tuple[float, float], osrm_url: str,
         coords = [(c[1], c[0]) for c in r["geometry"]["coordinates"]]
         return Route(r["distance"] / 1000, r["duration"] / 60, coords, hw / tot if tot else 0.0)
     except Exception as e:  # noqa: BLE001
-        log.warning("OSRM indisponible (%s), estimation à vol d'oiseau", security.safe(e))
+        _say("itinéraire estimé à vol d'oiseau : %s", e)
         d = haversine_km(*origin, *dest) * 1.3
         n = max(2, int(d / 2))
         coords = [(origin[0] + (dest[0] - origin[0]) * i / n, origin[1] + (dest[1] - origin[1]) * i / n)
@@ -156,19 +161,18 @@ def temperature(lat: float, lon: float, when: datetime, base_url: str = "https:/
     now = datetime.now(when.tzinfo) if when.tzinfo else datetime.now()
     if when - now > timedelta(days=15):  # au-delà, Open-Meteo refuse (400) : inutile de demander
         return None
-    client = client or httpx.Client(timeout=20)
     if when.tzinfo:  # les heures demandées sont celles de Paris : un relevé en temps universel lisait 1 ou 2 h trop tôt
         when = when.astimezone(PARIS)
     day = when.date().isoformat()
     try:
-        data = client.get(f"{base_url.rstrip('/')}/v1/forecast", params={
-            "latitude": lat, "longitude": lon, "hourly": "temperature_2m",
+        data = net.get_json(f"{base_url.rstrip('/')}/v1/forecast", {
+            "latitude": coarse(lat, lon)[0], "longitude": coarse(lat, lon)[1], "hourly": "temperature_2m",
             "timezone": "Europe/Paris", "start_date": day, "end_date": day,
-        }).raise_for_status().json()
+        }, client)
         temps = data["hourly"]["temperature_2m"]
         return float(temps[min(23, when.hour)])
     except Exception as e:  # noqa: BLE001
-        log.warning("météo indisponible : %s", security.safe(e))
+        _say("météo indisponible : %s", e)
         return None
 
 
@@ -189,15 +193,14 @@ WET = {"pluie", "neige", "orage"}
 def weather_now(lat: float, lon: float, base_url: str = "https://api.open-meteo.com",
                 client: httpx.Client | None = None) -> dict | None:
     """Temps qu'il fait et tendance des 12 prochaines heures (Open-Meteo, gratuit pour un usage non commercial)."""
-    client = client or httpx.Client(timeout=15)
     try:
-        d = client.get(f"{base_url.rstrip('/')}/v1/forecast", params={
-            "latitude": lat, "longitude": lon, "current": "temperature_2m,weather_code,is_day",
+        d = net.get_json(f"{base_url.rstrip('/')}/v1/forecast", {
+            "latitude": coarse(lat, lon)[0], "longitude": coarse(lat, lon)[1], "current": "temperature_2m,weather_code,is_day",
             "hourly": "temperature_2m,weather_code,precipitation_probability", "forecast_hours": 12,
             "timezone": "Europe/Paris",
-        }).raise_for_status().json()
+        }, client)
     except Exception as e:  # noqa: BLE001
-        log.warning("météo indisponible : %s", security.safe(e))
+        _say("météo indisponible : %s", e)
         return None
     cur = d.get("current") or {}
     code = int(cur.get("weather_code") or 0)
@@ -225,15 +228,21 @@ def weather_now(lat: float, lon: float, base_url: str = "https://api.open-meteo.
 _LATLON = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
+def coarse(lat: float, lon: float) -> tuple[float, float]:
+    """Le carreau d'un kilomètre environ où tombe un point : ce que voit une IA (assistant.py). Depuis le vrai point, vingt
+    bornes à 100 m près suffisaient à le recalculer (contrôle de sécurité du 23/12/2026). Le quartier, lui, se devine :
+    demander les bornes proches de la voiture, c'est dire où elle est à peu près."""
+    return round(lat, 2), round(lon, 2)
+
+
 def geocode(query: str, endpoints: list[str] | None = None,
             client: httpx.Client | None = None) -> tuple[float, float, str] | None:
     m = _LATLON.match(query)
     if m:
         return float(m.group(1)), float(m.group(2)), query
-    client = client or httpx.Client(timeout=15)
     for ep in endpoints or DEFAULT_GEOCODERS:
         try:
-            data = client.get(ep, params={"q": query, "limit": 1}).raise_for_status().json()
+            data = net.get_json(ep, {"q": query, "limit": 1}, client)
             f = data["features"][0]
             lon, lat = f["geometry"]["coordinates"]
             return lat, lon, f["properties"].get("label", query)
@@ -245,9 +254,9 @@ def geocode(query: str, endpoints: list[str] | None = None,
 def reverse(lat: float, lon: float, client: httpx.Client | None = None,
             endpoint: str = "https://data.geopf.fr/geocodage/reverse") -> dict | None:
     """Commune et adresse la plus proche (Géoplateforme IGN). None si injoignable."""
-    client = client or httpx.Client(timeout=10)
     try:
-        data = client.get(endpoint, params={"lat": lat, "lon": lon, "limit": 1}).raise_for_status().json()
+        # trois décimales, une centaine de mètres : assez pour une commune, trop peu pour une place de parking
+        data = net.get_json(endpoint, {"lat": f"{lat:.3f}", "lon": f"{lon:.3f}", "limit": 1}, client)
         p = data["features"][0]["properties"]
         return {"city": p.get("city"), "label": p.get("label"), "postcode": p.get("postcode")}
     except Exception as e:  # noqa: BLE001

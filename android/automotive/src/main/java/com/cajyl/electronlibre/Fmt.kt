@@ -12,7 +12,14 @@ object Fmt {
 
     fun num(v: Double?, digits: Int = 0): String = if (v == null) "?" else String.format(fr, "%.${digits}f", v)
 
-    fun eur(v: Double?): String = if (v == null) "?" else "${num(v, 2)} €"
+    /** TVA à retirer, en % ; 0 : prix TTC, comme le serveur les donne (champ `prices` de glance, 23/12/2026). */
+    @Volatile var vat = 0.0
+
+    fun eur(v: Double?): String = when {
+        v == null -> "?"
+        vat > 0 -> "${num(v / (1 + vat / 100), 2)} € HT"
+        else -> "${num(v, 2)} €"
+    }
 
     fun km(v: Double?): String = when {
         v == null -> ""

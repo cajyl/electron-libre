@@ -9,17 +9,31 @@ try { TOKEN = localStorage.getItem('cp_token'); } catch (e) { /* navigation priv
 const urlToken = qs.get('token');
 if (urlToken && !TOKEN) { TOKEN = urlToken; try { localStorage.setItem('cp_token', urlToken); } catch (e) { /* navigation privée */ } }
 if (urlToken) { qs.delete('token'); history.replaceState(null, '', location.pathname + '?' + qs.toString()); }  // la clé ne reste pas dans l'adresse
-const H = TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {};
+// La voiture dont parle ce rappel : le lien la désigne, et tout ce qui part d'ici la vise (revue du 23/12/2026 : les charges se
+// numérotent par voiture, le rappel et la limite de la seconde allaient à la première).
+const CAR = /^\d{1,3}$/.test(qs.get('voiture') || '') ? +qs.get('voiture') : 1;
+const H = { ...(TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {}), ...(CAR > 1 ? { 'X-Voiture': String(CAR) } : {}) };
 const $ = id => document.getElementById(id);
-const call = (path, method = 'POST') => fetch(path, { method, headers: H })
-  .catch(() => Promise.reject('serveur injoignable'))
-  .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.detail || 'erreur ' + r.status)));
-const postJSON = (path, body) => fetch(path, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  .catch(() => Promise.reject('serveur injoignable'))
-  .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.detail || 'erreur ' + r.status)));
+// un envoi à la fois : les boutons attendent la réponse, et une réponse qui ne vient pas finit par se dire
+async function send(path, method = 'POST', body) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), method === 'GET' ? 15000 : 45000);
+  const lock = on => { if (method !== 'GET') document.querySelectorAll('button:not(.set)').forEach(b => { b.disabled = on; }); };
+  lock(true);
+  try {
+    const r = await fetch(path, { method, signal: stop.signal, headers: { ...H, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) })
+      .catch(() => { throw Object.assign(new Error('serveur injoignable'), { status: 0 }); });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.detail || 'erreur ' + r.status), { status: r.status });
+    return j;
+  } finally { clearTimeout(t); lock(false); }
+}
+const call = (path, method) => send(path, method);
+const postJSON = (path, body) => send(path, 'POST', body);
 const longDay = d => new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' à ' + hm(d);
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const hm = d => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+// la même date un mois plus tard, au plus tard le dernier jour du mois (31 janvier, puis 28 février) ; même calcul dans app.js
+const nextMonth = day => { const [y, m, d] = day.slice(0, 10).split('-').map(Number); return ymd(new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate()))); };
+const hm = d => { const x = new Date(d), m = x.getMinutes(); return `${x.getHours()}\u00a0h${m ? `\u00a0${String(m).padStart(2, '0')}` : ''}`; };
 const day = d => {
   const x = new Date(d), now = new Date();
   return x.toDateString() === now.toDateString() ? 'à ' + hm(d)
@@ -31,7 +45,18 @@ function done(title, text) {
   $('ask').hidden = true; $('ok').hidden = false;
   $('okTitle').textContent = title; $('okText').textContent = text || '';
 }
-function fail(e) { $('err').hidden = false; $('err').textContent = 'Impossible : ' + e; }
+function fail(e) { $('err').hidden = false; $('err').textContent = 'Impossible : ' + e.message; }
+// rappel pas chargé : aucun choix à l'écran (ils ne feraient rien), la raison, et où aller
+function lost(e) {
+  const linked = e.status !== 401 && e.status !== 429;
+  $('title').textContent = !linked ? 'Ce navigateur n\'est pas relié à ton serveur' : e.status === 404 ? 'Ce rappel n\'est plus d\'actualité' : e.status === 0 ? 'Le serveur ne répond pas' : 'Rappel illisible';
+  $('body').textContent = !linked ? 'Ouvre l\'appli : elle te dira comment le relier. Reviens ensuite par la notification.'
+    : e.status === 404 ? 'Il a déjà été envoyé, reporté ou annulé.' : e.status === 0 ? 'Vérifie que le serveur tourne et que cet appareil le joint (Tailscale est-il actif ?).' : e.message;
+  $('lost').hidden = false;
+  $('open').href = CAR > 1 ? '/?voiture=' + CAR : '/';
+  $('again').hidden = e.status !== 0;
+  $('again').onclick = () => location.reload();
+}
 
 // « Rappelle-moi dans X » : pour une charge, c'est le rappel de débranchement ; sinon on reporte ce rappel
 function later(params) {
@@ -52,8 +77,12 @@ $('atGo').onclick = () => {
 };
 
 async function load() {
-  if (!KEY) return fail('lien incomplet');
-  try { ctx = await call('/api/reminders?key=' + encodeURIComponent(KEY), 'GET'); } catch (e) { return fail(e); }
+  if (!KEY) return lost(new Error('Le lien est incomplet : rouvre-le depuis la notification.'));
+  try { ctx = await call('/api/reminders?key=' + encodeURIComponent(KEY), 'GET'); } catch (e) { return lost(e); }
+  // à plusieurs voitures, laquelle : en tête de page, avant tout bouton
+  const { cars = [] } = await call('/api/v1/cars', 'GET').catch(() => ({}));
+  if (cars.length > 1) { $('car').hidden = false; $('car').textContent = cars.find(c => c.id === CAR)?.name || 'Voiture ' + CAR; }
+  $('choices').hidden = false;
   $('title').textContent = ctx.title;
   $('body').textContent = ctx.body;
   const soon = new Date(); soon.setMinutes(soon.getMinutes() + 90 - soon.getMinutes() % 15);
@@ -63,12 +92,18 @@ async function load() {
     $('kind').textContent = 'Rappel du soir';
     $('off').textContent = 'Pas ce soir';
     $('off').onclick = () => call('/api/reminders/off?key=' + encodeURIComponent(KEY))
-      .then(() => done('Pas ce soir', 'Je te laisse tranquille jusqu\'à demain soir.')).catch(fail);
+      .then(() => done('Pas ce soir', 'Plus de rappel jusqu\'à demain soir.')).catch(fail);
   } else if (ctx.kind === 'session') {
     $('kind').textContent = 'Charge en cours';
     $('laterTitle').textContent = 'Ou rappelle-moi dans';
     if (!ctx.open) { done('Charge terminée', 'La voiture est déjà débranchée.'); return; }
+    if (ctx.suggestion) {  // l'heure qui a du sens d'abord (22/12/2026)
+      $('sessionBox').hidden = $('atSuggest').hidden = false;
+      $('atSuggest').textContent = ctx.suggestion.label;
+      $('atSuggest').onclick = () => later(ctx.suggestion.query);
+    }
     if (ctx.eta_target) {
+      if (ctx.suggestion) $('atTarget').className = 'quiet';
       $('sessionBox').hidden = false;
       $('atTarget').innerHTML = `Quand elle sera à ${Number(ctx.target_soc)} %<small>vers ${hm(ctx.eta_target)}`
         + (ctx.unplug_by ? `, avant ${hm(ctx.unplug_by)} au plus tard` : '') + '</small>';
@@ -79,7 +114,7 @@ async function load() {
       $('limit').hidden = false;
       $('limit').textContent = `Arrêter la voiture d'elle-même à ${ctx.target_soc} %`;
       $('limit').onclick = () => call('/api/vehicle/limit?soc=' + ctx.target_soc)
-        .then(r => { $('limit').textContent = `Limite réglée à ${r.limit} % ✓`; $('limit').disabled = true; }).catch(fail);
+        .then(r => { $('limit').textContent = `Limite réglée à ${r.limit} %`; $('limit').disabled = true; $('limit').classList.add('set'); }).catch(fail);
     }
     $('off').textContent = 'Non merci';
     $('off').onclick = () => call(`/api/session/remind?sid=${ctx.sid}&off=1`)
@@ -100,7 +135,7 @@ function parking(pk) {
   // c'est payé : un mois de plus par défaut, à la même heure que la fin actuelle (les périodes s'enchaînent)
   $('paidBox').hidden = false;
   const time = pk.end ? pk.end.slice(10, 16) : 'T22:00';
-  if (pk.end) { const d = new Date(pk.end.slice(0, 10) + 'T12:00'); d.setMonth(d.getMonth() + 1); $('paidEnd').value = ymd(d); }
+  if (pk.end) $('paidEnd').value = nextMonth(pk.end);
   $('paidGo').onclick = () => {
     const v = $('paidEnd').value;
     if (!v) return $('paidEnd').focus();

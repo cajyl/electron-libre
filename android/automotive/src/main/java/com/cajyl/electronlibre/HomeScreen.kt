@@ -46,6 +46,10 @@ class HomeScreen(ctx: CarContext, private val reader: CarReader) : Screen(ctx), 
         reload()
     }
 
+    override fun onDestroy(owner: LifecycleOwner) {
+        io.shutdown()
+    }
+
     fun reload() {
         val here = reader.location
         io.execute {
@@ -79,8 +83,10 @@ class HomeScreen(ctx: CarContext, private val reader: CarReader) : Screen(ctx), 
         // la batterie : lue dans la voiture si possible (en direct), sinon la dernière connue du serveur
         val soc = reader.soc?.toDouble() ?: g?.car?.soc
         val range = reader.rangeKm?.toDouble() ?: g?.car?.rangeKm
+        // titre fixe : une ligne dont le titre change compte comme un écran de plus, et l'hôte ferme l'appli au cinquième
         val carRow = Row.Builder()
-            .setTitle("${Fmt.num(soc)} %, ${Fmt.num(range)} km" + if (g?.car?.charging == true) ", en charge" else "")
+            .setTitle("Batterie")
+            .text("${Fmt.num(soc)} %, ${Fmt.num(range)} km" + if (g?.car?.charging == true && reader.plugged != false) ", en charge" else "")
             .text(g?.briefTitle ?: error)
             .setBrowsable(true)
             .setOnClickListener { screenManager.push(CarScreen(carContext, reader, g)) }
@@ -91,9 +97,9 @@ class HomeScreen(ctx: CarContext, private val reader: CarReader) : Screen(ctx), 
             val mark = st.favoriteRank?.let { "★$it" } ?: "${k + 1}"
             val line1 = listOfNotNull(
                 Fmt.power(st.dc, st.maxKw),
-                Fmt.free(st.free, st.total),
+                st.stateText(),
             ).joinToString(", ")
-            val rest = listOfNotNull(st.eurKwh?.let { "${Fmt.eur(it)}/kWh" }, st.reliabilityLabel).joinToString(", ")
+            val rest = listOfNotNull(st.eurKwh?.let { if (it == 0.0) "gratuite" else "${Fmt.eur(it)}/kWh" }, st.reliabilityLabel).joinToString(", ")
             val line2 = SpannableString(if (rest.isEmpty()) " " else " , $rest").apply {
                 setSpan(DistanceSpan.create(Distance.create(st.distanceKm ?: 0.0, Distance.UNIT_KILOMETERS)), 0, 1,
                     Spanned.SPAN_INCLUSIVE_INCLUSIVE)
@@ -109,7 +115,8 @@ class HomeScreen(ctx: CarContext, private val reader: CarReader) : Screen(ctx), 
                                 .setMarker(
                                     PlaceMarker.Builder()
                                         .setLabel(mark.take(3))
-                                        .setColor(if (st.free == 0) CarColor.YELLOW else CarColor.GREEN)
+                                        // libre : allumé ; prise ou sans état publié : la couleur neutre de l'hôte
+                                        .setColor(if ((st.free ?: 0) > 0) CarColor.BLUE else CarColor.DEFAULT)
                                         .build()
                                 ).build()
                         ).build()

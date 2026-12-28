@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import difflib
+import logging
+import re
 import os
 from pathlib import Path
 
@@ -26,7 +29,13 @@ DEFAULTS = {
         "poll_minutes_charging": 10,
         # voiture éveillée (données de moins de 15 min) ou « je prends la voiture » : toutes les 5 min (0 : jamais)
         "poll_minutes_driving": 5,
+        # entre deux relevés, une petite question (la batterie seule) pour voir vite un branchement ou une coupure
+        "peek_minutes": 5,
     },
+    # TVA de la recharge, pour l'affichage hors taxe (Corse et outre-mer : à adapter)
+    "prices": {"vat_rate": 20.0},
+    # le bilan compare tes kilomètres à ceux d'une voiture à essence ; 0 : pas de comparaison
+    "fuel": {"l_100": 6.7},
     "home": {"address": None, "lat": None, "lon": None, "charger_kw": None, "charge_limit_pct": 80,
              "tariff": None},
     "charging": {
@@ -42,7 +51,7 @@ DEFAULTS = {
     # la question ne part que si la batterie est sous `below_pct` et qu'aucun grand trajet n'est déjà connu (8/12/2026)
     "weekly": {"enabled": True, "ask_day": "dimanche", "ask_time": "19:00", "long_trip_km": 60, "below_pct": 50,
                "week_days": 3, "weekend": {"enabled": True, "day": "vendredi", "time": "08:00"}},
-    # rappel du soir : « t'aurais pas oublié de charger la bagnole ? »
+    # rappel du soir : « Voiture à brancher ce soir »
     # surtout loin de la maison : 50 % ou « assez pour rentrer » ; à la maison, seulement sous 25 %
     "evening": {"enabled": True, "time": "20:00", "until": "23:00", "below_pct": 50, "below_pct_home": 25,
                 "away_km": 2, "nearby_km": 1.5},
@@ -85,6 +94,64 @@ DEFAULTS = {
 }
 
 
+# réglages lus sans valeur par défaut ci-dessus
+OPTIONAL = {"api": {"docs", "local_without_key", "local_names", "local_peers", "welcome_minutes"}, "apns": {"sandbox", "production"},
+            "vehicle": {"nickname"}}
+
+
+ZERO_IS_OFF = {"vehicle.peek_minutes", "vehicle.poll_minutes_driving", "fuel.l_100"}   # laissés vides : éteints, comme à 0
+
+
+def wrong_types(data: dict, known: dict | None = None, where: str = "") -> tuple[dict, list[str]]:
+    """Les réglages lisibles, et ceux qui n'ont pas la forme attendue (la valeur d'origine sert à leur place) : `poll_minutes: trente`
+    arrêtait les relevés, `home: 12 rue...` empêchait le serveur de démarrer, sans une phrase claire (revue du 24/12/2026)."""
+    known, out, bad = DEFAULTS if known is None else known, {}, []
+    for k, v in (data or {}).items():
+        d = known.get(k)
+        if isinstance(d, dict) and d:
+            if isinstance(v, dict):
+                out[k], more = wrong_types(v, d, f"{where}{k}.")
+                bad += more
+            elif v is not None:
+                bad.append(f"{where}{k} (un bloc attendu, avec {', '.join(list(d)[:3])}...)")
+            continue
+        if isinstance(d, bool) and not isinstance(v, bool):
+            v = {"oui": True, "true": True, "1": True, "non": False, "false": False, "0": False, "none": False}.get(str(v).lower())
+            if v is None:
+                bad.append(f"{where}{k} (true ou false attendu)")
+                continue
+        elif isinstance(d, (int, float)) and not isinstance(d, bool) and (isinstance(v, bool) or not isinstance(v, (int, float))):
+            if v is False or v is None and f"{where}{k}" in ZERO_IS_OFF:
+                out[k] = 0
+                continue
+            try:
+                v = float(str(v).replace(",", "."))
+                v = int(v) if v == int(v) else v
+            except (ValueError, OverflowError):
+                bad.append(f"{where}{k} (un nombre attendu)")
+                continue
+        elif isinstance(d, str) and re.fullmatch(r"\d\d:\d\d", d) and type(v) in (int, float) and v:   # 0, comme null : éteint
+            if type(v) is float or not 60 <= v < 1440:
+                bad.append(f"{where}{k} (une heure attendue, comme \"{d}\")")
+                continue
+            v = f"{v // 60:02d}:{v % 60:02d}"   # `20:00` sans guillemets, lu 1200 par YAML
+        out[k] = v
+    return out, bad
+
+
+def unknown_keys(data: dict, known: dict | None = None, where: str = "") -> list[str]:
+    """Les réglages que rien ne lit, avec le nom le plus proche : `notifi:` était ignoré sans un mot (revue du 23/12/2026)."""
+    known, out = DEFAULTS if known is None else known, []
+    names = set(known) | OPTIONAL.get(where.rstrip("."), set())
+    for k, v in (data or {}).items():
+        if k not in names:
+            near = difflib.get_close_matches(str(k), sorted(map(str, names)), 1, 0.6)
+            out.append(f"{where}{k}" + (f" (voulais-tu écrire {where}{near[0]} ?)" if near else ""))
+        elif isinstance(known.get(k), dict) and known[k] and isinstance(v, dict):
+            out += unknown_keys(v, known[k], f"{where}{k}.")
+    return out
+
+
 def _merge(a: dict, b: dict) -> dict:
     out = copy.deepcopy(a)
     for k, v in (b or {}).items():
@@ -99,6 +166,7 @@ class Config:
     def __init__(self, data: dict, base_dir: Path):
         self.raw = data
         self.base_dir = base_dir
+        self.given: dict = {}
 
     def __getitem__(self, k):
         return self.raw[k]
@@ -116,7 +184,9 @@ class Config:
 
     @property
     def data_dir(self) -> Path:
-        d = self.path(self.raw["data_dir"])
+        # toujours à côté de la config, même s'il n'existe pas encore : le repli de `path` prenait en silence la base
+        # d'une autre installation (revue du 23/12/2026) ; il ne sert qu'aux fichiers fournis (profils)
+        d = self.base_dir / Path(self.raw["data_dir"]).expanduser()
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -157,7 +227,13 @@ def load_config(path: str | None = None) -> Config:
     path = path or os.environ.get("CHARGEPLAN_CONFIG") or "config.yaml"
     p = Path(path)
     data = yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else {}
-    cfg = _merge(DEFAULTS, data or {})
+    for name in unknown_keys(data or {}):
+        logging.getLogger("chargeplan").warning("%s : réglage inconnu, ignoré : %s", p.name, name)
+    data = data if isinstance(data, dict) else {}
+    read, bad = wrong_types(data)
+    for name in bad:
+        logging.getLogger("chargeplan").warning("%s : réglage illisible, valeur d'origine gardée : %s", p.name, name)
+    cfg = _merge(DEFAULTS, read)
     # secrets par variables d'environnement
     env = {
         ("agenda", "ical_url"): "CHARGEPLAN_ICAL_URL",
@@ -170,4 +246,6 @@ def load_config(path: str | None = None) -> Config:
     for (sect, key), var in env.items():
         if os.environ.get(var):
             cfg[sect][key] = os.environ[var]
-    return Config(cfg, p.parent.resolve() if p.exists() else Path.cwd())
+    out = Config(cfg, p.parent.resolve() if p.exists() else Path.cwd())
+    out.given = (data or {}) if p.exists() else None   # ce qu'a écrit l'utilisateur (`doctor`) ; None : pas de fichier
+    return out

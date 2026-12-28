@@ -23,7 +23,8 @@ def test_pas_paye_rappelle_moi_dans_une_semaine(svc):  # noqa: F811
     assert svc.parking_tick(d17) == "programmé"
     r = notify.get(svc.con, "parking:202612192000:20261217")
     labels = [a["label"] for a in r["actions"]]
-    assert labels == ["C'est payé…", "Dans 1 semaine", "Autre choix…"] or not svc.cfg["api"].get("public_url")
+    # à deux jours de la fin, une semaine ferait passer la date sans un mot : elle reste dans « Autre choix… »
+    assert labels == ["C'est payé…", "Demain", "Autre choix…"]
     # « pas payé, rappelle-moi dans une semaine » : le rappel du jour se tait, plus rien pendant 7 jours
     pk = svc.snooze_parking(days=7, now=d17)
     assert notify.get(svc.con, "parking:202612192000:20261217")["cancelled"] == 1
@@ -39,7 +40,8 @@ def test_pas_paye_rappelle_moi_dans_une_semaine(svc):  # noqa: F811
     # puis de nouveau chaque jour tant que rien n'est noté
     notify.send_due(svc.con, {}, now=datetime(2026, 12, 24, 19, 1, tzinfo=P))
     assert svc.parking_tick(datetime(2026, 12, 25, 10, 0, tzinfo=P)) == "programmé"
-    assert not notify.get(svc.con, "parking:202612192000:20261225")["body"].startswith("Tu m'as demandé")
+    r = notify.get(svc.con, "parking:202612192000:20261225")
+    assert not r["body"].startswith("Tu m'as demandé") and r["actions"][1]["label"] == "Dans 1 semaine"
 
 
 def test_report_borne(svc):  # noqa: F811

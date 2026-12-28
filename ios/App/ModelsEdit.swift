@@ -121,6 +121,7 @@ struct Reminder: Codable, Equatable, Identifiable {
     var open: Bool?
     var target_soc: Double?
     var eta_target: String?
+    var suggestion: Glance.Charge.Suggestion? = nil
     var id: String { key }
 }
 
@@ -128,26 +129,25 @@ struct Remind: Codable { var remind: String?; var at: String? }
 
 /// Le jour et l'heure tels que le serveur les attend, à l'heure de l'iPhone (celle de la voiture).
 enum Clock {
+    /// Fabriqués une fois chacun, comme ceux de `Fmt`.
     private static func f(_ p: String) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = p
         return f
     }
-    static func day(_ d: Date) -> String { f("yyyy-MM-dd").string(from: d) }
-    static func hm(_ d: Date) -> String { f("HH:mm").string(from: d) }
-    static func iso(_ d: Date) -> String { f("yyyy-MM-dd'T'HH:mmXXXXX").string(from: d) }
-    static func time(_ s: String?, or: String = "08:00") -> Date { f("HH:mm").date(from: s ?? or) ?? f("HH:mm").date(from: or)! }
+    private static let ymd = f("yyyy-MM-dd"), hhmm = f("HH:mm"), full = f("yyyy-MM-dd'T'HH:mmXXXXX"), bare = f("yyyy-MM-dd'T'HH:mm")
+    static func day(_ d: Date) -> String { ymd.string(from: d) }
+    static func hm(_ d: Date) -> String { hhmm.string(from: d) }
+    static func iso(_ d: Date) -> String { full.string(from: d) }
+    static func time(_ s: String?, or: String = "08:00") -> Date { hhmm.date(from: s ?? or) ?? hhmm.date(from: or)! }
     /// « 2027-03-05T20:00 » (sans fuseau) ou une date seule.
     static func local(_ s: String?) -> Date? {
         guard let s else { return nil }
-        return f("yyyy-MM-dd'T'HH:mm").date(from: String(s.prefix(16))) ?? f("yyyy-MM-dd").date(from: String(s.prefix(10)))
+        return bare.date(from: String(s.prefix(16))) ?? ymd.date(from: String(s.prefix(10)))
     }
     static func long(_ d: Date, time: Bool = false) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "fr_FR")
-        f.dateFormat = "EEEE d MMMM" + (time ? "' à 'HH:mm" : Calendar.current.isDate(d, equalTo: .now, toGranularity: .year) ? "" : " yyyy")
-        return f.string(from: d)
+        Fmt.longDate(d, year: !time) + (time ? " à " + Fmt.clock(d) : "")
     }
 }
 
@@ -381,7 +381,8 @@ enum DemoBox {
 
     nonisolated(unsafe) static var ranks: [String: Int] = Dictionary(uniqueKeysWithValues: Station.demo.compactMap { s in s.favorite_rank.map { (s.id, $0) } })
 
-    static var stations: [Station] { Station.demo.map { var s = $0; s.favorite_rank = ranks[s.id]; return s } }
+    private static let started = Date()
+    static var stations: [Station] { Station.demo.map { var s = $0; s.favorite_rank = ranks[s.id]; s.seen = started; return s } }
 
     /// Comme le serveur : les autres favorites glissent, sans trou.
     static func rank(_ id: String, _ r: Int?) {

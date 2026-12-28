@@ -61,6 +61,14 @@ def _fmt_date(ts: str | None) -> str:
     return t.strftime("%d/%m") if t else "?"
 
 
+def _dead_points(k: int, n: int, kind: str | None, last: str) -> str:
+    adj = f" {kind}" if kind else ""
+    if k > 1:
+        return f"{k} points{adj} sur {n} ne démarrent pas, signalés le {_fmt_date(last)}"
+    who = f"le seul point{adj.removesuffix('s')}" if n == 1 else f"1 point{adj.removesuffix('s')} sur {n}"
+    return f"{who} ne démarre pas, signalé le {_fmt_date(last)}"
+
+
 def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
                   price_known: bool, now: datetime | None = None, want_dc: bool | None = None) -> Reliability:
     """Score 0 à 100.
@@ -91,7 +99,7 @@ def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
     if relevant:
         s += 10
         ages = [a for a in (_age_h(now, d.get("horodatage")) for d in relevant) if a is not None]
-        known = [d for d in relevant if d.get("etat") in KNOWN]
+        known = [d for d in relevant if d.get("published", d.get("etat")) in KNOWN]
         known_ages = [a for a in (_age_h(now, d.get("horodatage")) for d in known) if a is not None]
         fresh_h = min(known_ages) if known_ages else None
         if fresh_h is not None and fresh_h < 2:
@@ -112,12 +120,16 @@ def score_station(station: dict, dyn_rows: list[dict], checkins: list[dict],
         ok = sum(1 for d in relevant if d.get("etat") == "en_service")
         hs = sum(1 for d in relevant if d.get("etat") == "hors_service")
         free = sum(1 for d in relevant if d.get("occupation") == "libre" and d.get("etat") == "en_service")
-        s += 20 * ok / n - 35 * hs / n
+        dead = [d["reported"] for d in relevant if d.get("reported")]   # signalées en panne, même dites libres par l'opérateur
+        s += 20 * ok / n - 35 * (hs + len(dead)) / n
         if hs:
             why.append(_points(hs, n, kind, "déclaré", "déclarés") + " hors service")
+        alike = max([n, *(d.get("alike", 0) for d in relevant)])   # une prise qui ne publie rien reste une chance
+        if dead:
+            why.append(_dead_points(len(dead), alike, kind, max(dead)))
         if ok:
             why.append(_points(free, n, kind, "libre", "libres") + " au dernier relevé")
-        if hs == n:
+        if hs == n or hs + len(dead) == alike:
             usable = False
         # points du type voulu muets depuis plus d'une semaine alors que leurs voisins répondent
         sib_alive = [d for d in siblings if d.get("etat") in KNOWN

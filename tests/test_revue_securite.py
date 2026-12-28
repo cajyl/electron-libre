@@ -152,3 +152,18 @@ def test_une_adresse_apprise_n_ouvre_pas_l_accueil(svc):  # noqa: F811
     assert svc.cfg["api"]["public_url"] == "https://piege.exemple"
     w = c.get("/api/v1/welcome", headers={"Host": "piege.exemple", "Sec-Fetch-Site": "same-origin"}).json()
     assert w["open"] is False and w["reason"] == "network"
+
+
+@pytest.mark.parametrize("nom,organisateur,invite", [
+    ("Agenda inventé", "inconnu@exemple.org", True),      # propriétaire inconnu : dans le doute, une invitation
+    ("", "inconnu@exemple.org", True), ("moi@exemple.org", "inconnu@exemple.org", True),
+    ("moi@exemple.org", "moi@exemple.org", False), ("Agenda inventé", "", False)])
+def test_un_organisateur_inconnu_sans_liste_d_invites_reste_une_invitation(nom, organisateur, invite):
+    from icalendar import Calendar
+
+    from chargeplan import agenda
+    lignes = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x", *([f"X-WR-CALNAME:{nom}"] if nom else []), "BEGIN:VEVENT", "UID:u1",
+              "DTSTART:20261224T080000Z", "SUMMARY:Valmont", *([f"ORGANIZER:mailto:{organisateur}"] if organisateur else []), "END:VEVENT",
+              "END:VCALENDAR", ""]
+    cal = Calendar.from_ical("\r\n".join(lignes))
+    assert agenda._guest(cal.walk("VEVENT")[0], agenda._owner(cal)) is invite

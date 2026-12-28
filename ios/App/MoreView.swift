@@ -9,6 +9,11 @@ struct MoreView: View {
     @AppStorage(Store.badgeKey) private var badge = false
     @AppStorage(Push.liveChargeKey) private var liveCharge = true
     @AppStorage(Push.liveTripKey) private var liveTrip = true
+    @AppStorage(Push.alertsKey) private var alerts = true
+    /// iOS affiche-t-il les messages de l'appli ? Refusé une fois, seul l'écran Réglages peut le rendre.
+    @State private var allowed = true
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var type
     @State private var settings: ServerSettings?
 
     static let groups: [(key: String, title: String, icon: String)] = [
@@ -30,17 +35,34 @@ struct MoreView: View {
                 Section {
                     Button { store.showSettings = true } label: {
                         LabeledContent {
-                            Text(serverLine).lineLimit(1).foregroundStyle(.secondary)
+                            Text(serverLine).lineLimit(type.isAccessibilitySize ? nil : 1).foregroundStyle(.secondary)
                         } label: {
                             Label("Serveur et clé", systemImage: "server.rack")
                         }
                     }
                     .foregroundStyle(.primary)
+                    if Server.isDemo {
+                        Button { Task { await store.leaveDemo() } } label: {
+                            Label(Server.aside == nil ? "Quitter la démo" : "Quitter la démo, revenir à mon serveur", systemImage: "arrow.uturn.backward")
+                        }
+                        .foregroundStyle(.primary)
+                    }
                 }
                 Section {
-                    NavigationLink { CarPage() } label: { Label("Ma voiture", systemImage: "car.side") }
+                    NavigationLink { CarPage() } label: { Label(store.several ? "Cette voiture" : "Ma voiture", systemImage: "car.side") }
+                    if !store.cars.isEmpty {
+                        NavigationLink { CarsPage() } label: {
+                            LabeledContent { if store.several { Text("\(store.cars.count)").foregroundStyle(.secondary) } } label: { Label("Voitures suivies", systemImage: "car.2") }
+                        }
+                    }
                     NavigationLink { PlacesPage() } label: { Label("Mes lieux", systemImage: "mappin") }
                     NavigationLink { TariffsPage() } label: { Label("Mes tarifs", systemImage: "eurosign") }
+                    if let p = settings?.prices {
+                        Toggle(isOn: Binding(get: { p.ht }, set: { v in Task { await setHT(v) } })) {
+                            Label { Line("Prix hors taxe", "Pour une société qui récupère la TVA. Ce que tu saisis reste TTC.") }
+                                icon: { Image(systemName: "percent") }
+                        }
+                    }
                 }
                 Section {
                     Toggle(isOn: $liveTrip) {
@@ -105,7 +127,17 @@ struct MoreView: View {
                     if groups.isEmpty {
                         Text(error ?? "Chargement des notifications…").foregroundStyle(.secondary)
                     }
-                    if let on = settings?.app_links {
+                    if Push.shared.status?.ready == true {
+                        Toggle(isOn: Binding(get: { alerts && allowed }, set: { v in Task { await setAlerts(v) } })) {
+                            Label { Line("Notifications de l'appli", "Avec leurs boutons, sans passer par l'appli ntfy") }
+                                icon: { Image(systemName: "bell.badge") }
+                        }
+                    }
+                    if settings?.evening_time != nil, Server.isDemo || Push.shared.status?.ready == true {
+                        ChargeAlarmToggle(settings: $settings)
+                    }
+                    UnplugAlarmToggle()
+                    if let on = settings?.app_links, !(alerts && allowed && Push.shared.status?.ready == true) {
                         Toggle(isOn: Binding(get: { on }, set: { v in Task { await setLinks(v) } })) {
                             Label { Line("Ouvrir les rappels dans l'appli", "Sinon, leurs boutons ouvrent la page web") }
                                 icon: { Image(systemName: "arrow.up.forward.app") }
@@ -113,13 +145,20 @@ struct MoreView: View {
                     }
                 } header: { Text("Notifications") }
                 Section {
-                    LabeledContent("Version",
-                                   value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
+                    NavigationLink { SourcesPage() } label: {
+                        Label { Line("Sources et licences", "D'où viennent les bornes, les prix, la météo et la carte") }
+                            icon: { Image(systemName: "text.book.closed") }
+                    }
+                    LabeledContent {
+                        Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
+                    } label: { Label("Version", systemImage: "info.circle") }
                 } footer: {
                     Text("Électron libre, un projet du lab cajyl, édité par Cape Pebble. Le serveur reste chez toi.")
                 }
             }
             .navigationTitle("Plus")
+            .navigationSubtitle(store.subtitle)
+            .toolbar { CarMenuItem(store: store) }
             .toggleStyle(SwitchToggleStyle(tint: Look.toggle))  // allumés : la lumière de l'énergie
             .task(id: store.epoch) { await load() }
             .refreshable { await load() }
@@ -137,16 +176,33 @@ struct MoreView: View {
     }
 
     private func setTight(_ on: Bool) async {
-        do { settings = try await API().settings(pollDriving: on) } catch { store.toast = error.localizedDescription }
+        do { settings = try await API().settings(pollDriving: on) } catch { store.toast = error.shown }
+    }
+
+    private func setHT(_ on: Bool) async {
+        settings?.prices?.ht = on
+        do {
+            settings = try await API().settings(pricesHT: on)
+            if Prices.keep(settings?.prices) { store.pricesChanged() }
+            await store.refresh()
+        } catch { settings?.prices?.ht = !on; store.toast = error.shown }
+    }
+
+    private func setAlerts(_ on: Bool) async {
+        alerts = on
+        guard on else { await Push.shared.sync(); return }
+        allowed = await Push.shared.askAlerts()
+        if !allowed, let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) }
     }
 
     private func setLinks(_ on: Bool) async {
+        let old = settings?.app_links
         settings?.app_links = on
-        do { settings = try await API().settings(appLinks: on) } catch { store.toast = error.localizedDescription }
+        do { settings = try await API().settings(appLinks: on) } catch { settings?.app_links = old; store.toast = error.shown }
     }
 
     private var serverLine: String {
-        if Server.isDemo { return "Mode démo, données d'exemple" }
+        if Server.isDemo { return "Mode démo" }
         let host = URL(string: Server.url)?.host() ?? Server.url
         return (store.error == nil && store.glance != nil ? "Connecté, " : "") + host
     }
@@ -159,9 +215,11 @@ struct MoreView: View {
 
     private func load() async {
         guard store.configured else { return }
-        do { try await store.loadNotifs(); error = nil } catch { if store.notifs == nil { self.error = error.localizedDescription } }
+        do { try await store.loadNotifs(); error = nil } catch { if store.notifs == nil { self.error = error.shown } }
         settings = try? await API().settings()
-        if !Server.isDemo { Push.shared.status = try? await API().pushStatus() }
+        if Prices.keep(settings?.prices) { store.pricesChanged() }
+        if !Server.isDemo { Push.shared.status = try? await API.mine.pushStatus() }
+        allowed = await Push.alertsAllowed() || !alerts
     }
 }
 
@@ -175,6 +233,71 @@ private struct Line: View {
             Text(title)
             Text(sub).font(.footnote).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// D'où viennent les données de l'appli, et sous quelles licences : la liste est celle du serveur, qui les relève.
+struct SourcesPage: View {
+    @Environment(Store.self) private var store
+    @State private var sources: [DataSource]?
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let error { Section { Notice(text: error) } }
+            if let sources {
+                ForEach(sources) { s in
+                    Section {
+                        if let u = Station.web(s.url) { Link(destination: u) { head(s, opens: true) } } else { head(s, opens: false) }
+                        if let l = s.licence {
+                            if let u = Station.web(s.licence_url) { Link(destination: u) { licence(l, opens: true) } } else { licence(l, opens: false) }
+                        }
+                    }
+                }
+            } else if error == nil { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+        }
+        .listSectionSpacing(.compact)
+        .foregroundStyle(.primary)
+        .navigationTitle("Sources et licences")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: store.epoch) { await load() }
+        .refreshable { await load() }
+    }
+
+    private func head(_ s: DataSource, opens: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.name)
+                Text(s.what).font(.footnote).foregroundStyle(Look.text2)
+                if let d = Fmt.onDay(s.updated) { Text("Relevé \(d)").font(.footnote).foregroundStyle(Look.text2) }
+            }
+            Spacer(minLength: 8)
+            if opens { arrow }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(opens ? "Ouvre le site de la source" : "")
+    }
+
+    private func licence(_ name: String, opens: Bool) -> some View {
+        HStack {
+            Text("Licence").foregroundStyle(Look.text2)
+            Spacer(minLength: 8)
+            Text(name).multilineTextAlignment(.trailing)
+            if opens { arrow }
+        }
+        .font(.subheadline)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(opens ? "Ouvre le texte de la licence" : "")
+    }
+
+    private var arrow: some View {
+        Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Look.text2).accessibilityHidden(true)
+    }
+
+    private func load() async {
+        do { sources = try await API().sources(); error = nil } catch { self.error = error.shown }
     }
 }
 
@@ -210,7 +333,7 @@ struct NotifGroupView: View {
         if let i = notifs.firstIndex(where: { $0.kind == kind }) { notifs[i].on = on }  // tout de suite à l'écran
         do { notifs = try await API().setNotification(kind, on); error = nil } catch {
             if let i = notifs.firstIndex(where: { $0.kind == kind }) { notifs[i].on = !on }
-            self.error = error.localizedDescription
+            self.error = error.shown
         }
     }
 }

@@ -18,7 +18,7 @@ body:
     attributes:
       label: Version
       description: The release or tag you run (`version` in `pyproject.toml`, or the Git tag), and the iPhone app version if relevant.
-      placeholder: "0.13.0"
+      placeholder: "0.15.0"
     validations:
       required: true
   - type: dropdown

@@ -5,136 +5,99 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
+import math
 import time
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from . import (api_v1, comfort, db, devices, favorites, insights, monthly, notify, nudges, security, session, stats,
+from . import (api_v1, assistant, comfort, db, devices, favorites, insights, monthly, notify, nudges, security, session, stats,
                weekly)
-from .chargers import ChargeRequest, evaluate_station, price_window
-from .jobs import run_jobs
+from .chargers import ChargeRequest, evaluate_station, free_now, price_window
+from .forms import DAY, HHMM, MINUTES_MAX, MONTH, Entry, Line, TariffIn, TripIn, tariff_rule
+from .garage import CAR, CarGone, Garage, Selected
+from .jobs import _trace, supervise
 from .service import Service
+from .vehicle import explain
 
 log = logging.getLogger(__name__)
 
 STATIC = Path(__file__).parent / "static"
+MAP_MAX = 3000   # bornes sur une carte
 
 
-class PlaceIn(BaseModel):
-    name: str
-    address: str | None = None
-    lat: float | None = None
-    lon: float | None = None
-    aliases: list[str] = []
-
-
-HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"   # « 08:00 » : rien d'autre n'entre dans une heure (ni dans la page)
-DAY = r"^\d{4}-\d{2}-\d{2}"
-
-
-class TripIn(BaseModel):
-    where: str = Field(..., max_length=200)
-    day: str = Field(..., max_length=10)  # AAAA-MM-JJ
-    slot: str = "matin"
-    time: str | None = Field(None, pattern=HHMM)   # l'heure exacte ; sinon celle du créneau
-    round_trip: bool = False
-    title: str | None = Field(None, max_length=120)
-    # un lieu déjà choisi sur la carte ou dans une liste : `where` est alors son nom, rien n'est géocodé
-    address: str | None = Field(None, max_length=200)
+class PlaceIn(Entry):
+    name: Line = Field(..., min_length=1, max_length=80)
+    address: Line | None = Field(None, max_length=200)
     lat: float | None = Field(None, ge=-90, le=90)
     lon: float | None = Field(None, ge=-180, le=180)
-
-    def args(self) -> tuple:
-        return (self.where, self.day, self.slot, self.round_trip, self.title, self.time, self.address, self.lat, self.lon)
+    aliases: list[Annotated[Line, Field(max_length=80)]] = Field(default_factory=list, max_length=30)
 
 
-class TariffIn(BaseModel):
-    eur_kwh: float | None = Field(None, ge=0, le=10)
-    eur_min: float | None = Field(None, ge=0, le=10)
-    time_from: str | None = Field(None, pattern=HHMM)   # le prix à la minute ne s'applique qu'entre time_from et time_to
-    time_to: str | None = Field(None, pattern=HHMM)
-    idle_eur_min: float | None = Field(None, ge=0, le=10)
-    idle_from: str | None = Field(None, pattern=HHMM)
-    idle_to: str | None = Field(None, pattern=HHMM)
-    session_eur: float | None = Field(None, ge=0, le=100)
-    note: str | None = Field(None, max_length=300)
-
-
-def tariff_rule(t: TariffIn) -> dict:
-    base = {"eur_kwh": t.eur_kwh}
-    rule: dict = {"label": "mon tarif", "note": t.note or "saisi depuis la carte"}
-    if t.eur_min and t.time_from and t.time_to:
-        rule["windows"] = [{"from": t.time_from, "to": t.time_to, "eur_min": t.eur_min}]
-    elif t.eur_min:
-        base["eur_min"] = t.eur_min
-    if t.idle_eur_min:
-        idle = {"eur_min": t.idle_eur_min}
-        if t.idle_from and t.idle_to:
-            idle.update({"from": t.idle_from, "to": t.idle_to})
-        rule["idle"] = [idle]
-    if t.session_eur:
-        rule["session_eur"] = t.session_eur
-    rule["ac"] = dict(base)
-    rule["dc"] = dict(base)
-    rule["form"] = t.model_dump()
-    return rule
-
-
-class AnnotateIn(BaseModel):
-    start_ts: str
-    id_station: str | None = None
+class AnnotateIn(Entry):
+    start_ts: str = Field(..., max_length=40)
+    id_station: str | None = Field(None, max_length=120)
     clear_station: bool = False
-    paid_eur: float | None = None
-    note: str | None = None
+    paid_eur: float | None = Field(None, ge=0, le=1000)
+    note: Line | None = Field(None, max_length=500)
 
 
-class ParkingSettingsIn(BaseModel):
+class ParkingSettingsIn(Entry):
     lead_days: int | None = Field(None, ge=0, le=60)
     hour: str | None = Field(None, pattern=HHMM)
     daily: bool | None = None
 
 
-class ParkingIn(BaseModel):
+class ParkingIn(Entry):
     end: str | None = Field(None, pattern=DAY, max_length=40)
-    zone: str | None = Field(None, max_length=80)
-    price_eur: float | None = None
+    zone: Line | None = Field(None, max_length=80)
+    price_eur: float | None = Field(None, ge=0, le=10_000)
 
 
-class AgendaPlaceIn(BaseModel):
-    uid: str
-    where: str | None = Field(None, max_length=200)     # une adresse, ou « lat,lon » d'un lieu choisi
-    address: str | None = Field(None, max_length=200)   # ce qu'on affiche quand `where` est un point
+class AgendaPlaceIn(Entry):
+    uid: str = Field(..., max_length=1000)
+    where: Line | None = Field(None, max_length=200)     # une adresse, ou « lat,lon » d'un lieu choisi
+    address: Line | None = Field(None, max_length=200)   # ce qu'on affiche quand `where` est un point
     ignore: bool = False
 
 
-class FavoriteIn(BaseModel):
-    id_station: str
+class FavoriteIn(Entry):
+    id_station: str = Field(..., max_length=120)
     rank: int = Field(1, ge=1, le=6)
 
 
-class PrefsIn(BaseModel):
-    nickname: str | None = None
-    paint: str | None = None
-    visual: str | None = None
-    owned_since: str | None = None
-    owned_km: float | None = None
+class PrefsIn(Entry):
+    nickname: Line | None = Field(None, max_length=200)
+    paint: str | None = Field(None, max_length=40)
+    visual: str | None = Field(None, max_length=40)
+    owned_since: str | None = Field(None, max_length=40)
+    owned_km: float | None = Field(None, ge=0, le=3_000_000)
 
 
-class CheckinIn(BaseModel):
-    id_station: str
-    status: str  # ok | ko | degrade | absent
-    observed_kw: float | None = None
-    price_seen: str | None = None
-    note: str | None = None
-    id_pdc: str | None = None  # une seule prise de la station
+class CheckinIn(Entry):
+    id_station: str = Field(..., max_length=120)
+    status: str = Field(..., max_length=20)  # ok | ko | degrade | absent
+    observed_kw: float | None = Field(None, ge=0, le=1000)
+    price_seen: Line | None = Field(None, max_length=120)
+    note: Line | None = Field(None, max_length=500)
+    id_pdc: str | None = Field(None, max_length=150)  # une seule prise de la station
+
+
+# ce que dit un refus : le champ et une raison en français, jamais la valeur reçue (elle peut ne pas s'écrire, et n'a rien à y faire)
+REFUSALS = {"missing": "manquant", "finite_number": "nombre attendu", "float_parsing": "nombre attendu", "int_parsing": "nombre entier attendu",
+            "greater_than_equal": "trop petit", "greater_than": "trop petit", "less_than_equal": "trop grand", "less_than": "trop grand",
+            "string_too_long": "trop long", "string_too_short": "trop court", "string_pattern_mismatch": "forme inattendue",
+            "too_long": "trop d'éléments", "json_invalid": "envoi illisible", "datetime_from_date_parsing": "date attendue"}
 
 
 APP_ROUTES = ("/api/planned", "/api/places", "/api/agenda/place", "/api/my-tariff", "/api/parking", "/api/prefs",
@@ -143,9 +106,13 @@ APP_ROUTES = ("/api/planned", "/api/places", "/api/agenda/place", "/api/my-tarif
 
 
 def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
+    garage = svc.garage or Garage(svc)
+    root = garage.main      # ce qui ne dépend d'aucune voiture : clés, appareils, accueil, réglages du serveur
+    svc = Selected(garage)  # la voiture que désigne chaque requête (voir garage.py)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(run_jobs(svc)) if with_jobs else None
+        task = asyncio.create_task(supervise(root)) if with_jobs else None
         yield
         if task:
             task.cancel()
@@ -161,6 +128,23 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         a["public_url"], a["_public_url_auto"] = db.get_meta(svc.con, "public_url:auto"), True
     a["_app_links"] = notify.app_links(svc.con)   # les boutons des notifications ouvrent-ils l'appli de l'iPhone ?
     app.add_middleware(security.BodyLimit)
+    app.add_middleware(security.Compress)
+
+    @app.exception_handler(CarGone)
+    async def car_gone(request, exc):
+        return JSONResponse({"detail": str(exc)}, 404)
+
+    # un numéro que la base ne sait pas écrire, un demi-caractère : une saisie à refuser, pas une panne du serveur
+    @app.exception_handler(OverflowError)
+    @app.exception_handler(UnicodeEncodeError)
+    async def unusable(request, exc):
+        return JSONResponse({"detail": "valeur refusée"}, 422)
+
+    @app.exception_handler(RequestValidationError)
+    async def refused(request, exc):
+        return JSONResponse({"detail": [{"loc": list(e["loc"]), "type": e["type"], "msg": REFUSALS.get(e["type"], "valeur refusée")}
+                                        for e in exc.errors()]}, 422)
+
     local_ok = bool(a.get("local_without_key"))
     local_names = security.LOCAL_NAMES | {str(x).lower() for x in (a.get("local_names") or [])}
     # « local_peers » ne sert qu'aux tests (le client de test de Starlette s'appelle « testclient »)
@@ -180,6 +164,22 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     master_seen: list[bool] = []   # la clé principale a-t-elle servi depuis le démarrage ?
 
     async def auth(request: Request):
+        await _who(request)
+        # `scope["path"]`, ce que lit l'aiguillage : `request.url` se construit avec l'en-tête `Host`, écrit par l'appelant,
+        # et d'anciens Starlette le laissaient changer de chemin (contrôle de sécurité du 23/12/2026)
+        if getattr(request.state, "assistant", False) and not request.scope["path"].startswith(assistant.PREFIX + "/"):
+            # fermé par défaut : une route ajoutée demain ne s'ouvre pas à une IA par oubli (voir assistant.py)
+            raise HTTPException(403, assistant.REFUSED)
+        # la voiture, après la clé : rien ne dit à un inconnu combien il y en a. Celle qu'un bouton signé désigne est dans
+        # son adresse signée, un en-tête ajouté n'y change rien
+        want = request.query_params.get("voiture") or (
+            None if request.state.principal == "signed" else request.headers.get("x-voiture"))
+        car = garage.main if not want else garage.get(want)
+        if car is None:
+            raise HTTPException(404, "cette voiture n'est plus suivie par ce serveur")
+        CAR.set(car)
+
+    async def _who(request: Request):
         # async : dans la boucle principale, comme les routes. En fil à part (fonction simple), la vérification
         # touchait la connexion SQLite en même temps qu'elles : « bad parameter or other API misuse » quand l'iPhone
         # envoie plusieurs requêtes à la fois (10/12/2026)
@@ -192,21 +192,22 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         # un appareil relié par QR code : sa propre clé, valable même sans clé principale (8/12/2026) ; il ne peut ni
         # relier un autre appareil ni en retirer (sinon une clé volée se fabriquerait une remplaçante)
         if got.startswith("el_"):
-            row = devices.lookup(svc.con, got)
+            row = devices.lookup(root.con, got)
             if row:
                 request.state.principal = f"device:{row['id']}"
                 request.state.owner = row["role"] == "owner"   # le navigateur principal relie et retire les autres
+                request.state.assistant = row["role"] == devices.ASSISTANT
                 return
         if token and got and hmac.compare_digest(got.encode(), token.encode()):
             request.state.principal = "master"
             if not master_seen:
                 # la clé principale a servi : le serveur n'est plus vierge, l'accueil se ferme (16/12/2026)
                 master_seen.append(True)
-                devices.close_welcome(svc.con)
+                devices.close_welcome(root.con)
             return
         # bouton de notification : signature propre à ce chemin, ces paramètres et cette méthode, à usage unique
-        if token and notify.check_signed(token, request.url.path, list(request.query_params.multi_items()),
-                                         method=request.method, con=svc.con):
+        if token and notify.check_signed(token, request.scope["path"], list(request.query_params.multi_items()),
+                                         method=request.method, con=root.con):
             request.state.principal = "signed"
             return
         if not token and not got and security.is_local_request(request, local_names, local_peers):
@@ -221,15 +222,23 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as e:  # noqa: BLE001  (page d'erreur : les mêmes protections que les autres, et rien de l'erreur dedans)
+            log.error("%s %s : %s", request.method, request.scope["path"].split("/places/")[0], _trace(e))
+            response = JSONResponse({"detail": "Erreur du serveur : réessaie, le journal du serveur dit pourquoi."}, 500)
+        garage.settle()
         for k, v in security.SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
-        if request.url.path.startswith(("/docs", "/redoc")):
+        if request.scope["path"].startswith("/api/"):   # position, trajets, clés : rien de tout ça ne reste dans un cache
+            response.headers.setdefault("Cache-Control", "no-store")
+        if request.scope["path"].startswith(("/docs", "/redoc")):
             response.headers["Content-Security-Policy"] = security.CSP_DOCS
         return response
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.include_router(api_v1.router(svc, auth))  # contrat des applis : voir chargeplan/api_v1.py
+    app.include_router(assistant.router(svc, auth))  # ce qu'une IA reliée lit et note, et rien d'autre
 
     # ---- accueil d'un serveur neuf (9/12/2026) : le premier navigateur en devient le propriétaire, sans clé à
     # recopier ; seulement tant que personne ne l'a fait, dans les minutes qui suivent le démarrage, et depuis le
@@ -243,7 +252,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     def welcome_state(request: Request) -> tuple[str | None, int]:
         """(raison du refus ou None, secondes restantes)."""
-        if devices.welcome_used(svc.con):
+        if devices.welcome_used(root.con):
             return "owner", 0
         left = int(welcome_s - (time.monotonic() - started))
         if left <= 0:
@@ -265,10 +274,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         why, _ = welcome_state(request)
         if why:
             raise HTTPException(403, api_v1.WELCOME_REFUSED[why].format(m=int(welcome_s // 60)))
-        key = devices.claim_owner(svc.con, body.name)
+        key = devices.claim_owner(root.con, body.name)
         if not key:
             raise HTTPException(409, api_v1.WELCOME_REFUSED["owner"])
-        api_v1.learn_origin(svc, request, body.origin)
+        api_v1.learn_origin(root, request, body.origin)
         name = (body.name or "Navigateur")[:60]
         log.warning("accueil : %s est maintenant le propriétaire de ce serveur", name)
         await asyncio.to_thread(notify.send, svc.cfg["notify"], "Ton serveur a un propriétaire",
@@ -279,7 +288,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @app.post("/api/v1/pairing/claim", tags=["v1"], response_model=api_v1.ClaimOut,
               summary="Échanger un code d'appairage (QR code) contre la clé de cet appareil ; sans clé, le code suffit")
     async def pairing_claim(body: api_v1.ClaimIn):
-        key = devices.claim(svc.con, body.code, body.name)
+        key = devices.claim(root.con, body.code, body.name, want=body.role)
         if not key:
             raise HTTPException(403, "code d'appairage faux, périmé ou déjà utilisé : affiche un nouveau QR code")
         log.info("appareil relié : %s", (body.name or "Appareil")[:60])
@@ -289,7 +298,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def revalidate_static(request: Request, call_next):
         # l'appli change souvent : le navigateur revalide (ETag) au lieu de garder une vieille version
         response = await call_next(request)
-        if request.url.path.startswith("/static/"):
+        if request.scope["path"].startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
 
@@ -348,7 +357,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             return favorites.set_rank(svc.con, f.id_station, f.rank)
         except ValueError as e:
-            raise HTTPException(404, str(e)) from e
+            raise HTTPException(409 if isinstance(e, favorites.TooMany) else 404, str(e)) from e
 
     @app.delete("/api/favorites/{id_station}", dependencies=[Depends(auth)])
     async def favorites_del(id_station: str):
@@ -362,8 +371,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def parking_set(p: ParkingIn):
         if p.end:
             try:
-                datetime.fromisoformat(p.end)
-            except ValueError as e:
+                datetime.fromisoformat(p.end).astimezone(timezone.utc)
+            except (ValueError, OverflowError) as e:
                 raise HTTPException(400, "date invalide") from e
         return svc.set_parking(p.end, p.zone, p.price_eur)
 
@@ -421,7 +430,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             return await svc.refresh_vehicle_details()
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"fiche du véhicule indisponible : {e}") from e
+            raise HTTPException(502, f"Fiche du véhicule indisponible. {explain(e)}") from e
 
     @app.get("/api/vehicle/image/{view}", dependencies=[Depends(auth)])
     async def vehicle_image(view: str):
@@ -434,9 +443,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.get("/api/notifications", dependencies=[Depends(auth)])
     async def notif_list():
-        from . import notify
         on = insights.notif_prefs(svc.con)
-        return [{"kind": k, "title": t, "help": h, "on": on[k]} for k, (t, h, _) in notify.KINDS.items()]
+        return [{"kind": k, "title": t, "help": h, "on": on[k]} for k, t, h in nudges.notif_kinds(svc)]
 
     @app.post("/api/notifications", dependencies=[Depends(auth)])
     async def notif_set(changes: dict[str, bool]):
@@ -447,7 +455,12 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.get("/api/session/milestones", dependencies=[Depends(auth)])
     async def session_milestones():
-        return insights.milestones(svc) or {}
+        """Les paliers (80 %, 85 %…) et, d'abord, l'heure de rappel qui a du sens (22/12/2026)."""
+        sess = session.open_session(svc.con)
+        if not sess:
+            return {}
+        sug = nudges.suggestion_view(svc, dict(sess), json.loads(sess["advice"] or "{}"))
+        return {**(insights.milestones(svc) or {}), "suggestion": sug}
 
     @app.get("/api/prefs", dependencies=[Depends(auth)])
     async def get_prefs():
@@ -456,6 +469,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     @app.post("/api/prefs", dependencies=[Depends(auth)])
     async def set_prefs(p: PrefsIn):
         try:
+            if p.owned_since:
+                _iso_or_422(p.owned_since)
             return insights.set_prefs(svc.con, p.nickname, p.paint, p.visual, p.owned_since, p.owned_km)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
@@ -471,7 +486,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             t = await prov.get_limit()
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"la voiture ne répond pas : {e}") from e
+            raise HTTPException(502, explain(e)) from e
         if t:
             db.set_meta(svc.con, "vehicle:limit", str(t))
         return {"limit": t}
@@ -483,10 +498,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             return {"imported": await svc.import_charge_history()}
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"historique indisponible : {e}") from e
+            raise HTTPException(502, f"Historique indisponible. {explain(e)}") from e
 
     @app.get("/api/charges/history", dependencies=[Depends(auth)])
-    async def charges_history(days: int = 180):
+    async def charges_history(days: int = Query(180, ge=1, le=4000)):
         return svc.charge_history(days)
 
     @app.get("/rappel")
@@ -496,9 +511,12 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     # ---- rappels : plus tard, pas ce soir, rappel de débranchement --------------------
     def _iso_or_422(v: str) -> datetime:
         try:
-            return datetime.fromisoformat(v)
+            t = datetime.fromisoformat(v)
         except ValueError as e:
             raise HTTPException(422, "date attendue au format ISO (2026-12-16T08:10)") from e
+        if not 2000 <= t.year <= 2100:
+            raise HTTPException(422, "année attendue entre 2000 et 2100")
+        return t
 
     def _when(minutes: float | None, until: str | None):
         if until:
@@ -514,7 +532,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
             raise HTTPException(404, str(e)) from e
 
     @app.post("/api/reminders/snooze", dependencies=[Depends(auth)])
-    async def reminder_snooze(key: str, minutes: float | None = None, until: str | None = None):
+    async def reminder_snooze(key: str, minutes: float | None = Query(None, gt=0, le=MINUTES_MAX, allow_inf_nan=False),
+                              until: str | None = None):
         m, u = _when(minutes, until)
         try:
             due = nudges.snooze(svc, key, m, u)
@@ -524,21 +543,23 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.post("/api/reminders/off", dependencies=[Depends(auth)])
     async def reminder_off(key: str):
-        nudges.turn_off(svc, key)
+        if not nudges.turn_off(svc, key):
+            raise HTTPException(404, "ce rappel n'est plus prévu")
         return {"ok": True}
 
     @app.post("/api/session/remind", dependencies=[Depends(auth)])
-    async def session_remind(sid: int, at: str | None = None, minutes: float | None = None,
-                             until: str | None = None, off: bool = False,
+    async def session_remind(sid: int, at: str | None = None,
+                             minutes: float | None = Query(None, gt=0, le=MINUTES_MAX, allow_inf_nan=False),
+                             until: str | None = None, off: bool = False, done: bool = False,
                              soc: float | None = Query(None, ge=1, le=100)):
         m, u = _when(minutes, until) if (minutes or until) else (None, None)
         try:
-            return nudges.remind_unplug(svc, sid, at=at, minutes=m, until=u, off=off, soc=soc)
+            return nudges.remind_unplug(svc, sid, at=at, minutes=m, until=u, off=off, soc=soc, done=done)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
     @app.get("/api/bilan", dependencies=[Depends(auth)])
-    async def bilan(m: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")):
+    async def bilan(m: str | None = Query(None, pattern=MONTH)):
         now = datetime.now(svc.tz)
         y, mo = (map(int, m.split("-")) if m else (now.year, now.month))
         return monthly.report(svc, y, mo)
@@ -559,9 +580,9 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
                 "actions": comfort.upcoming(svc)}
 
     @app.post("/api/departure", dependencies=[Depends(auth)])
-    async def departure(at: str, title: str | None = None):
+    async def departure(at: str, title: Line | None = Query(None, max_length=120)):
         try:
-            when = comfort.next_occurrence(svc, at) if len(at) <= 5 else datetime.fromisoformat(at)
+            when = comfort.next_occurrence(svc, at) if len(at) <= 5 else _iso_or_422(at)
         except ValueError as e:
             raise HTTPException(422, "heure attendue sous la forme 08:10 ou une date ISO") from e
         if when.tzinfo is None:
@@ -570,15 +591,13 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
 
     @app.delete("/api/departure/{did}", dependencies=[Depends(auth)])
     async def del_departure(did: int):
-        svc.con.execute("DELETE FROM departure WHERE id=?", (did,))
-        svc.con.execute("UPDATE scheduled_action SET status='skipped' WHERE key LIKE ? AND status='pending'",
-                        (f"hvac:dep{did}:%",))
-        svc.con.commit()
+        comfort.remove_departure(svc, did)
         return {"ok": True}
 
     @app.post("/api/comfort/skip", dependencies=[Depends(auth)])
     async def comfort_skip(key: str):
-        comfort.skip(svc, key)
+        if not comfort.skip(svc, key):
+            raise HTTPException(404, "ce lancement n'est plus prévu")
         return {"ok": True}
 
     @app.post("/api/comfort/start", dependencies=[Depends(auth)])
@@ -588,7 +607,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             return {"status": await comfort.start_now(svc, key, temperature)}
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(400, str(e)) from e
+            raise HTTPException(400, explain(e)) from e
 
     @app.post("/api/comfort/stop", dependencies=[Depends(auth)])
     async def comfort_stop():
@@ -600,7 +619,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         try:
             await prov.hvac_stop()
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(400, f"la voiture refuse l'arrêt à distance : {e}") from e
+            raise HTTPException(400, explain(e)) from e
         comfort.note_command(svc, "stop")
         return {"ok": True}
 
@@ -613,6 +632,10 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         return [{"id_station": r["id_station"], "name": r["name"] or r["id_station"], "address": r["address"],
                  "form": json.loads(r["rule"]).get("form"), "updated_ts": r["updated_ts"]} for r in rows]
 
+    def _known(id_station: str) -> None:
+        if not svc.con.execute("SELECT 1 FROM station WHERE id_station=?", (id_station,)).fetchone():
+            raise HTTPException(404, "borne inconnue")
+
     @app.get("/api/my-tariff/{id_station}", dependencies=[Depends(auth)])
     async def get_my_tariff(id_station: str):
         import json
@@ -623,6 +646,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def set_my_tariff(id_station: str, t: TariffIn):
         if t.eur_kwh is None and t.eur_min is None:
             raise HTTPException(422, "indique au moins un prix au kWh ou à la minute")
+        _known(id_station)
         svc.save_my_tariff(id_station, tariff_rule(t))
         return {"ok": True}
 
@@ -630,7 +654,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def del_my_tariff(id_station: str):
         svc.con.execute("DELETE FROM my_tariff WHERE id_station=?", (id_station,))
         svc.con.commit()
-        svc.rules = svc.load_rules()
+        svc.reload_rules()
         return {"ok": True}
 
     @app.get("/api/session", dependencies=[Depends(auth)])
@@ -638,13 +662,15 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         return session.current(svc)
 
     @app.post("/api/vehicle/limit", dependencies=[Depends(auth)])
-    async def set_limit(soc: float = Query(..., ge=50, le=100)):
+    async def set_limit(soc: float = Query(..., ge=50, le=100, allow_inf_nan=False)):
         if svc.cooldown.wait("limite"):
             raise HTTPException(429, "déjà demandé à l'instant")
         try:
             return {"limit": await svc.set_limit(soc)}
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        except Exception as e:  # noqa: BLE001  (Renault en panne ou compte à reconnecter : le dire, pas une erreur 500)
+            raise HTTPException(502, explain(e)) from e
 
     @app.get("/api/week", dependencies=[Depends(auth)])
     async def week():
@@ -655,7 +681,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         for t in v["trips"]:
             p = t.pop("plan", None)
             if p:
-                t["verdict"], t["headline"] = p.verdict, p.headline
+                t["verdict"], t["headline"], t["tight"] = p.verdict, p.headline, p.tight
         return v
 
     @app.post("/api/week/ask", dependencies=[Depends(auth)])
@@ -679,7 +705,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/week/snooze", dependencies=[Depends(auth)])
-    async def week_snooze(minutes: int | None = None, until: str | None = None, mode: str = "semaine"):
+    async def week_snooze(minutes: int | None = Query(None, ge=1, le=MINUTES_MAX), until: str | None = None, mode: str = "semaine"):
         if until:
             when = _iso_or_422(until)
             when = when if when.tzinfo else when.replace(tzinfo=svc.tz)
@@ -712,6 +738,8 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def add_planned(t: TripIn):
         try:
             return weekly.add_trip(svc, *t.args())
+        except weekly.SameTrip as e:
+            raise HTTPException(409, str(e)) from e
         except weekly.BadTrip as e:
             raise HTTPException(422, str(e)) from e
         except ValueError as e:
@@ -762,48 +790,71 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
         return asdict(st) if st else None
 
     @app.post("/api/vehicle/soc", dependencies=[Depends(auth)])
-    async def set_soc(soc: float = Query(..., ge=0, le=100)):
+    async def set_soc(soc: float = Query(..., ge=0, le=100, allow_inf_nan=False)):
         return asdict(svc.set_soc(soc))
 
     @app.get("/api/chargers", dependencies=[Depends(auth)])
-    async def chargers(bbox: str, soc_from: float | None = None, soc_to: float = 80, mode: str = "auto",
-                       min_kw: float = 0, min_score: int = 0):
+    async def chargers(bbox: str = Query(..., max_length=200), soc_from: float | None = Query(None, ge=0, le=100, allow_inf_nan=False),
+                       soc_to: float = Query(80, ge=0, le=100, allow_inf_nan=False), mode: str = "auto",
+                       min_kw: float = Query(0, ge=0, le=1000, allow_inf_nan=False), min_score: int = 0, free: bool = False,
+                       max_eur_kwh: float | None = Query(None, gt=0, le=5)):
         try:
-            min_lon, min_lat, max_lon, max_lat = map(float, bbox.split(","))
+            min_lon, min_lat, max_lon, max_lat = box = tuple(map(float, bbox.split(",")))
         except ValueError as e:
             raise HTTPException(422, "bbox attendu : ouest,sud,est,nord") from e
+        if not all(math.isfinite(x) and abs(x) <= 360 for x in box):
+            raise HTTPException(422, "bbox attendu : ouest,sud,est,nord")
         if (max_lon - min_lon) * (max_lat - min_lat) > 1.5:
             return {"type": "FeatureCollection", "features": [], "too_large": True}
         if soc_from is None:
             soc_from = svc.soc_now()[0] or 20
         req = ChargeRequest(*price_window(soc_from, soc_to), datetime.now(svc.tz), mode)
-        feats = []
-        for r in db.stations_in_bbox(svc.con, min_lon, min_lat, max_lon, max_lat, limit=3000):
-            if (r["max_kw"] or 0) < min_kw:
-                continue
+        feats, now = [], datetime.now(timezone.utc)
+        rows = db.stations_in_bbox(svc.con, min_lon, min_lat, max_lon, max_lat, limit=MAP_MAX, min_kw=max(min_kw, 1))
+        for r in rows:
             ev = evaluate_station(svc.con, r, svc.profile, svc.rules, req)
-            if not ev["compatible"] or ev["reliability"]["score"] < min_score:
+            if not ev["compatible"] or ev["reliability"]["score"] < min_score or ev["announced_kw"] < min_kw:
                 continue
+            if max_eur_kwh is not None and (ev["eur_kwh"] is None or ev["eur_kwh"] > max_eur_kwh + 0.005):
+                continue
+            if free and not free_now(svc.con, r["id_station"], ev["mode"] == "DC", min_kw, req.start):
+                continue
+            ev["groups"] = favorites.groups(favorites.points(svc.con, r["id_station"], now))
             feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["lon"], r["lat"]]},
                           "properties": ev})
-        return {"type": "FeatureCollection", "features": feats}
+        # au-delà, la carte ne montre que les plus proches du centre : elle le dit (l'Île-de-France en compte 6 500)
+        return {"type": "FeatureCollection", "features": feats, "truncated": len(rows) >= MAP_MAX}
 
     @app.get("/api/chargers/near", dependencies=[Depends(auth)])
     async def chargers_near(where: str | None = Query(None, max_length=200),
                             lat: float | None = Query(None, ge=-90, le=90), lon: float | None = Query(None, ge=-180, le=180),
                             radius_km: float = Query(15, gt=0, le=100), soc_from: float | None = Query(None, ge=0, le=100),
                             soc_to: float = Query(80, ge=0, le=100), mode: str = Query("auto", pattern="^(auto|ac|dc)$"),
-                            min_kw: float = Query(0, ge=0, le=1000), limit: int = Query(15, ge=1, le=50)):
+                            min_kw: float = Query(0, ge=0, le=1000), limit: int = Query(15, ge=1, le=50),
+                            free: bool = False, max_eur_kwh: float | None = Query(None, gt=0, le=5),
+                            sort: str = Query("mieux", pattern="^(mieux|proche|prix)$"),
+                            min_score: int = Query(0, ge=0, le=100)):
         target = (lat, lon) if lat is not None and lon is not None else (where or "voiture")
+        if free:  # « libre maintenant » : sur l'état du moment, pas celui d'il y a une heure
+            with contextlib.suppress(Exception):
+                await favorites.refresh_if_stale_async(svc, always=True)
+        else:
+            await favorites.freshen(svc)
         try:
-            return svc.nearby(target, radius_km, soc_from, soc_to, mode, min_kw, limit)
+            found = svc.nearby(target, radius_km, soc_from, soc_to, mode, min_kw, limit, free=free,
+                               max_eur_kwh=max_eur_kwh, sort=sort, min_score=min_score)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+        now = datetime.now(timezone.utc)
+        return [{**e, "groups": favorites.groups(favorites.points(svc.con, e["id_station"], now)),
+                 "state_age_min": favorites.state_age_min(svc.con, e["id_station"], now)} for e in found]
 
     @app.get("/api/plan", dependencies=[Depends(auth)])
-    async def plan(to: str, origin: str | None = None, depart: str | None = None, soc: float | None = None):
+    async def plan(to: str = Query(..., max_length=200), origin: str | None = Query(None, max_length=200), depart: str | None = None,
+                   soc: float | None = Query(None, ge=0, le=100, allow_inf_nan=False)):
+        when = _iso_or_422(depart) if depart else None
         try:
-            p = svc.plan(to, datetime.fromisoformat(depart) if depart else None, origin, soc)
+            p = svc.plan(to, when, origin, soc)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
         return p.to_dict()
@@ -816,11 +867,12 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def checkin(c: CheckinIn):
         if c.status not in ("ok", "ko", "degrade", "absent"):
             raise HTTPException(422, "status : ok | ko | degrade | absent")
+        _known(c.id_station)
         svc.checkin(c.id_station, c.status, c.observed_kw, c.price_seen, c.note, id_pdc=c.id_pdc)
         return {"ok": True}
 
     @app.get("/api/geocode", dependencies=[Depends(auth)])
-    async def geocode(q: str):
+    async def geocode(q: str = Query(..., max_length=200)):
         g = svc.geocode_fn(q)
         if not g:
             raise HTTPException(404, "introuvable")
@@ -830,7 +882,7 @@ def create_app(svc: Service, with_jobs: bool = True) -> FastAPI:
     async def refresh(kind: str = Query("dynamique", pattern="^(dynamique|statique|tarifs|all)$")):
         # le fichier national se télécharge (130 Mo pour la base complète) : pas plus souvent qu'il ne change
         heavy = kind != "dynamique"  # statique, tarifs, all : un seul compte, on ne les enchaîne pas
-        if svc.cooldown.wait("refresh:lourd" if heavy else "refresh:dynamique", seconds=1800 if heavy else 120):
+        if svc.root.cooldown.wait("refresh:lourd" if heavy else "refresh:dynamique", seconds=1800 if heavy else 120):
             raise HTTPException(429, "bornes déjà mises à jour à l'instant")
         kinds = ("statique", "dynamique", "tarifs") if kind == "all" else (kind,)
         return await svc.refresh_chargers_async(kinds)

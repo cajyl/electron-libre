@@ -1,6 +1,7 @@
 """v2 : tarifs à créneaux, optimiseur, sessions, rappels, question de la semaine, habitudes."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -64,7 +65,7 @@ def test_branchee_trop_tard_pour_finir_avant_8h(profile, night_tariff):
     a = advise(profile, 22, False, 30, datetime(2026, 12, 7, 5, 0, tzinfo=P), tariff=night_tariff)
     assert a.unplug_by.strftime("%H:%M") == "08:00"
     assert a.soc_at_deadline and a.soc_at_deadline < 80
-    assert any("avant 08:00" in w for w in a.warnings)
+    assert any("avant 8 h" in w for w in a.warnings)
 
 
 def test_dc_80_et_tarif_au_temps_coupe_au_besoin(profile):
@@ -117,11 +118,11 @@ def test_session_complete_branchement_objectif_debranchement(svc):
     assert cur["id_station"] == "FRSWSE9000000001" and cur["target_soc"] == 80
     assert cur["advice"]["unplug_by"].endswith("08:00+01:00")
     keys = {r["key"].split(":")[1] for r in cur["reminders"]}
-    # 5 min après le branchement : la question « je te rappelle de venir la débrancher ? » ; heures limites d'office
+    # 2 min après le branchement : la question « je te rappelle de venir la débrancher ? » ; heures limites d'office
     assert keys == {"ask", "deadline-early", "deadline"}
     ask = next(r for r in cur["reminders"] if r["key"].endswith(":ask"))
-    assert "INTERMARCHE" in ask["title"] and "Débranche avant 08:00" in ask["body"]
-    assert datetime.fromisoformat(ask["due_ts"]) == now + timedelta(minutes=5)
+    assert ask["title"] == "Ça charge" and "INTERMARCHE" in ask["body"] and "À débrancher avant 8 h" in ask["body"]
+    assert datetime.fromisoformat(ask["due_ts"]) == now + timedelta(minutes=2)
     assert session.on_vehicle_state(svc, _state(80, 1, cs=0.2), now + timedelta(hours=7)) == "update"
     assert any("80 % atteints" in t for t, *_ in svc.sent)
     assert "target" not in {r["key"].split(":")[1] for r in session.current(svc)["reminders"]}
@@ -135,7 +136,7 @@ def test_charge_lente_recalcule_et_previent(svc):
     now = datetime(2026, 12, 7, 4, 0, tzinfo=P)
     session.on_vehicle_state(svc, _state(30, 1), now)
     session.on_vehicle_state(svc, _state(31, 1, kw=2.0), now + timedelta(minutes=10))
-    assert any("plus lente" in t for t, *_ in svc.sent)
+    assert any("très lente" in t for t, *_ in svc.sent)
 
 
 def test_rappels_envoyes_une_seule_fois(svc):
@@ -210,7 +211,8 @@ def test_lieu_nomme_et_trajet_declare_alimentent_le_besoin(svc):
 # ---------------------------------------------------------------- habitudes
 
 def test_lieu_frequent_et_habitude_du_samedi(svc):
-    base = datetime(2026, 11, 7, 10, 0, tzinfo=timezone.utc)  # un samedi
+    auj = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)   # les habitudes se lisent sur 8 semaines
+    base = auj - timedelta(days=28 + (auj.weekday() - 5) % 7)   # un samedi
     for w in range(3):
         for k in range(6):  # 2 h 30 sur place
             t = base + timedelta(weeks=w, minutes=30 * k)
@@ -223,6 +225,18 @@ def test_lieu_frequent_et_habitude_du_samedi(svc):
 
 
 # ---------------------------------------------------------------- API
+
+def test_la_liste_des_trajets_dit_ce_que_chaque_geste_rapporte(svc, monkeypatch):
+    """« Si tu es juste » était calculé pour chaque trajet, mais la semaine du web le jetait avec le plan : il ne se voyait
+    qu'après « Calculer »."""
+    juste = {"arrival": 12, "arrival_with": 19, "enough": True, "gestures": [{"key": "vitesse", "title": "Rouler à 110 km/h",
+             "points": 7.0, "minutes": 5, "detail": "60 km d'autoroute"}], "text": "Avec ces gestes, 19 %."}
+    plan = SimpleNamespace(verdict="ok", headline="Batterie suffisante.", tight=juste)
+    monkeypatch.setattr(svc, "upcoming_trip_list", lambda **k: [{"title": "Chalet", "plan": plan}, {"title": "Large", "plan": None}])
+    serre, large = TestClient(create_app(svc, with_jobs=False)).get("/api/week").json()["trips"]
+    assert serre["tight"] == juste and serre["verdict"] == "ok" and "plan" not in serre
+    assert not large.get("tight")
+
 
 def test_api_semaine_et_session(svc):
     c = TestClient(create_app(svc, with_jobs=False))
